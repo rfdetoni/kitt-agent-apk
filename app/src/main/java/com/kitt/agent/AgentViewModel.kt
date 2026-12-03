@@ -61,15 +61,19 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         status = "Inicializando KITT..."
         reader = viewModelScope.launch {
             try {
-                val active = withContext(Dispatchers.IO) {
-                    val app = getApplication<Application>()
-                    if (!Python.isStarted()) Python.start(AndroidPlatform(app))
-                    Python.getInstance().getModule("mobile_bridge").callAttr(
-                        "connect", File(app.filesDir, "agent").absolutePath,
-                        selectedEndpoint, selectedModel, secret
-                    )
+                // Publish the handle before cancellation can discard the result of startup.
+                val active = withContext(kotlinx.coroutines.NonCancellable) {
+                    val created = withContext(Dispatchers.IO) {
+                        val app = getApplication<Application>()
+                        if (!Python.isStarted()) Python.start(AndroidPlatform(app))
+                        Python.getInstance().getModule("mobile_bridge").callAttr(
+                            "connect", File(app.filesDir, "agent").absolutePath,
+                            selectedEndpoint, selectedModel, secret
+                        )
+                    }
+                    bridge = created
+                    created
                 }
-                bridge = active
                 prefs.edit().putString("endpoint", selectedEndpoint)
                     .putString("model", selectedModel).apply()
                 while (isActive) {
@@ -106,6 +110,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 busy = false
                 starting = false
                 activePromptId = null
+                if (status == "Encerrando...") status = "Desconectado"
             }
         }
     }
