@@ -76,7 +76,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                             accepted++
                         } catch (e: Exception) {
                             // Do not show provider URIs or paths from exception messages.
-                            failures.add(if (e is IllegalArgumentException) e.message.orEmpty() else "Não foi possível importar um documento.")
+                            failures.add(if (e is IllegalArgumentException) "Nome, formato, tamanho ou limite inválido." else "Não foi possível importar um documento.")
                         }
                     }
                     Triple(accepted, failures, workspaceFiles.list())

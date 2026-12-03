@@ -39,6 +39,7 @@ internal class WorkspaceFiles(private val root: File) {
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
+                check(count > 0) { "Leitura sem progresso." }
                 require(output.size() + count <= MAX_BYTES) { "Arquivo excede 256 KiB." }
                 output.write(buffer, 0, count)
             }
@@ -53,7 +54,7 @@ internal class WorkspaceFiles(private val root: File) {
     }
 
     private fun directory(): File {
-        val dir = root.resolve("imports")
+        val dir = root.canonicalFile.resolve("imports")
         check(dir.mkdirs() || dir.isDirectory) { "Workspace indisponível." }
         check(dir.canonicalFile == dir.absoluteFile) { "Diretório inválido." }
         return dir
