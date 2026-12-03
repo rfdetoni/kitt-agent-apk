@@ -27,6 +27,10 @@ jobs:
           gradle-version: '8.13'
       - name: Python bridge syntax
         run: python -m compileall -q app/src/main/python
+      - name: Verify provider routing against pinned KITT catalog
+        run: |
+          python -m pip install "kitt-agent-cli @ git+https://github.com/rfdetoni/kitt-agent-cli.git@8dd1827763cf3a9f8aff373b6e9fd8d77ee146b4"
+          PYTHONPATH=app/src/main/python python -m unittest discover -s tests -p "test_*.py"
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'

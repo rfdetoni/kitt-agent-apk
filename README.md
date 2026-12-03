@@ -17,3 +17,6 @@ Source implementation; build and Android execution must be verified separately. 
 
 ## Workspace files (read-only)
 Before connecting, select documents via Android's system document picker. Only explicit UTF-8 source/text files are copied into the app-owned workspace under `imports/` (64 files, 256 KiB each, no overwrite). Preview and remove the private copies without touching the original documents. Do not import secrets; files may become model context. This is a flat import workspace, not full Git checkout or directory synchronization.
+
+## Provider selection
+Native KITT adapters for OpenAI, Anthropic, Google Gemini, OpenRouter, Groq and DeepSeek use their pinned upstream official API base URLs and user-supplied keys. Select a provider and discover models or enter a model ID manually. Ollama, LM Studio, NodeXLM/openAI-compatible servers and authenticated KITT Reverse Proxy can use a user-configured HTTPS endpoint. A gateway must already be installed and authorized; the APK does not extract tokens or cookies from other apps, impersonate clients or implement subscription login. ChatGPT API billing is distinct from ChatGPT subscriptions. Antigravity/Codex require an authorized, compatible external integration; direct account login is not implemented. Changing provider or endpoint clears automatic session replay; API credentials remain session-only.

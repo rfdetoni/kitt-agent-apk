@@ -84,18 +84,62 @@ private fun AgentScreen(agent: AgentViewModel) {
         if (!agent.connected && !agent.starting) {
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
             Text("Provedor de modelo", fontSize = 20.sp, fontWeight = FontWeight.Medium)
-            Text("Runtime local · API OpenAI-compatible via HTTPS", color = Muted, fontSize = 13.sp)
+            Text("Runtime local · APIs oficiais e gateways HTTPS", color = Muted, fontSize = 13.sp)
             Spacer(Modifier.height(16.dp))
-            OutlinedTextField(agent.endpoint, { agent.endpoint = it }, label = { Text("Endpoint HTTPS") },
+            var providerMenu by remember { mutableStateOf(false) }
+            Box(Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { providerMenu = true },
+                    enabled = agent.providers.isNotEmpty() && !agent.discovering,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(agent.provider?.name ?: "Carregando provedores...")
+                }
+                DropdownMenu(expanded = providerMenu, onDismissRequest = { providerMenu = false }) {
+                    agent.providers.forEach { option ->
+                        DropdownMenuItem(text = { Text(option.name) }, onClick = {
+                            agent.chooseProvider(option.id)
+                            providerMenu = false
+                        })
+                    }
+                }
+            }
+            if (agent.providerId == "kitt-reverse-proxy") {
+                Text("Use um gateway KITT autorizado em outro dispositivo. O login de ChatGPT, Gemini ou outros serviços ocorre no gateway. Antigravity/Codex dependem de uma integração disponível e autorizada no servidor.",
+                    color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+            }
+            OutlinedTextField(agent.endpoint, agent::changeEndpoint, label = { Text("Endpoint HTTPS") },
+                readOnly = agent.provider?.editable != true || agent.discovering,
                 singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(agent.model, { agent.model = it }, label = { Text("Modelo") },
-                singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-            OutlinedTextField(agent.key, { agent.key = it }, label = { Text("Chave API (opcional)") },
+            OutlinedTextField(agent.key, { agent.key = it }, label = {
+                Text(if (agent.provider?.requiresKey == true) "Chave API" else "Chave API (opcional)")
+            }, enabled = !agent.discovering,
                 visualTransformation = PasswordVisualTransformation(), singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            OutlinedButton(onClick = agent::discoverModels,
+                enabled = !agent.discovering && agent.provider != null && agent.endpoint.isNotBlank() &&
+                    (agent.provider?.requiresKey != true || agent.key.isNotBlank()),
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text(if (agent.discovering) "Consultando..." else "Buscar modelos")
+            }
+            var modelMenu by remember { mutableStateOf(false) }
+            if (agent.discoveredModels.isNotEmpty()) {
+                Box(Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { modelMenu = true }) { Text("Selecionar modelo encontrado") }
+                    DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
+                        agent.discoveredModels.forEach { id ->
+                            DropdownMenuItem(text = { Text(id) }, onClick = {
+                                agent.model = id
+                                modelMenu = false
+                            })
+                        }
+                    }
+                }
+            }
+            OutlinedTextField(agent.model, { agent.model = it }, label = { Text("Modelo") },
+                singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             Text("A chave fica somente na sessão. O endpoint receberá os prompts do agente.",
                 color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 12.dp))
-            Button(agent::connect, enabled = agent.model.isNotBlank() && !agent.importing, modifier = Modifier.fillMaxWidth(),
+            Button(agent::connect, enabled = agent.provider != null && agent.model.isNotBlank() && !agent.importing &&
+                !agent.discovering && (agent.provider?.requiresKey != true || agent.key.isNotBlank()), modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(6.dp)) { Text("Conectar") }
             Spacer(Modifier.height(12.dp))
             Text("Perfil inicial de leitura: sem execução autônoma, sem acesso amplo aos arquivos do aparelho.",

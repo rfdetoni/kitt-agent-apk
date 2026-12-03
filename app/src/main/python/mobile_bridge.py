@@ -5,7 +5,7 @@ import os
 import queue
 import threading
 from pathlib import Path
-from urllib.parse import urlsplit
+from mobile_providers import resolve_provider
 
 
 class Input:
@@ -29,18 +29,15 @@ class Output:
 
 
 class Bridge:
-    def __init__(self, root, endpoint, model, secret):
-        url = urlsplit(endpoint)
-        if (url.scheme != "https" or not url.hostname or url.username or
-                url.password or url.query or url.fragment):
-            raise ValueError("Use an HTTPS model base URL without credentials, query or fragment")
+    def __init__(self, root, provider, endpoint, model, secret):
+        backend, protocol, endpoint = resolve_provider(provider, endpoint, secret)
         if not model.strip() or len(model) > 512:
             raise ValueError("Invalid model")
         self.input = Input()
         self.events = queue.Queue(maxsize=2048)
         self.closed = threading.Event()
         self.thread = threading.Thread(
-            target=self._run, args=(root, endpoint.rstrip("/"), model, secret),
+            target=self._run, args=(root, backend, protocol, endpoint, model, secret),
             name="kitt-mobile", daemon=True
         )
         self.thread.start()
@@ -75,9 +72,9 @@ class Bridge:
     def alive(self):
         return self.thread.is_alive()
 
-    def _run(self, root, endpoint, model, secret):
+    def _run(self, root, backend, protocol, endpoint, model, secret):
         try:
-            asyncio.run(self._serve(root, endpoint, model, secret))
+            asyncio.run(self._serve(root, backend, protocol, endpoint, model, secret))
         except Exception as exc:
             # Exception text may contain credentials or request payloads.
             try:
@@ -89,7 +86,7 @@ class Bridge:
         finally:
             self.closed.set()
 
-    async def _serve(self, root, endpoint, model, secret):
+    async def _serve(self, root, backend, protocol, endpoint, model, secret):
         private = Path(root).resolve()
         private.mkdir(parents=True, exist_ok=True)
         os.environ["HOME"] = str(private / "home")
@@ -105,11 +102,11 @@ class Bridge:
         from kitt.llm.auth import ProviderAuthService
         from kitt.llm.endpoint_security import ProviderEndpointTrustStore
 
-        provider = "mobile"
+        provider = backend
         auth = ProviderAuthService()
         ProviderEndpointTrustStore().trust(provider, endpoint)
         profile = {
-            "backend": provider, "protocol": "openai-compatible",
+            "backend": provider, "protocol": protocol,
             "base_url": endpoint, "model": model, "supports_tools": True,
             "context_window": 8192, "max_output_tokens": 1200,
         }
@@ -148,5 +145,5 @@ class Bridge:
                 auth.logout(provider)
 
 
-def connect(root, endpoint, model, secret):
-    return Bridge(root, endpoint, model, secret)
+def connect(root, provider, endpoint, model, secret):
+    return Bridge(root, provider, endpoint, model, secret)

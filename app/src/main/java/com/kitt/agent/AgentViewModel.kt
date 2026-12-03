@@ -21,11 +21,21 @@ import org.json.JSONObject
 import java.io.File
 
 data class ChatMessage(val role: String, val text: String)
+data class ProviderOption(val id: String, val name: String, val endpoint: String, val editable: Boolean, val requiresKey: Boolean)
 
 class AgentViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("agent", 0)
     private val workspaceFiles = WorkspaceFiles(File(app.filesDir, "agent/workspace"))
-    var endpoint by mutableStateOf(prefs.getString("endpoint", "https://api.openai.com/v1").orEmpty())
+    var providers by mutableStateOf(listOf<ProviderOption>())
+        private set
+    var providerId by mutableStateOf(prefs.getString("provider", "openai").orEmpty())
+        private set
+    val provider: ProviderOption? get() = providers.firstOrNull { it.id == providerId }
+    var endpoint by mutableStateOf(prefs.getString("endpoint", "").orEmpty())
+    var discoveredModels by mutableStateOf(listOf<String>())
+        private set
+    var discovering by mutableStateOf(false)
+        private set
     var model by mutableStateOf(prefs.getString("model", "").orEmpty())
     var key by mutableStateOf("")
     var messages by mutableStateOf(listOf<ChatMessage>())
@@ -54,7 +64,36 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     var preview by mutableStateOf<Pair<String, String>?>(null)
         private set
 
+    private fun python(): Python {
+        val app = getApplication<Application>()
+        synchronized(Python::class.java) {
+            if (!Python.isStarted()) Python.start(AndroidPlatform(app))
+        }
+        return Python.getInstance()
+    }
+
     init {
+        viewModelScope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    python().getModule("mobile_providers").callAttr("provider_options").toString()
+                }
+                val array = JSONArray(raw)
+                providers = (0 until array.length()).map { i ->
+                    val item = array.getJSONObject(i)
+                    ProviderOption(item.getString("id"), item.getString("name"),
+                        item.getString("endpoint"), item.getBoolean("editable"),
+                        item.getBoolean("requires_key"))
+                }
+                val selected = provider ?: providers.first()
+                providerId = selected.id
+                if (!selected.editable) endpoint = selected.endpoint
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                status = "Falha ao carregar catálogo de provedores."
+            }
+        }
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { workspaceFiles.list() } }
                 .onSuccess { imports = it }
@@ -125,8 +164,60 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun chooseProvider(id: String) {
+        if (starting || connected || discovering) return
+        val selected = providers.firstOrNull { it.id == id } ?: return
+        if (id == providerId) return
+        providerId = id
+        endpoint = selected.endpoint
+        model = ""
+        key = ""
+        discoveredModels = emptyList()
+        status = "Provedor selecionado"
+    }
+
+    fun changeEndpoint(value: String) {
+        endpoint = value
+        discoveredModels = emptyList()
+        // A credential entered for an earlier origin must not follow a URL edit.
+        key = ""
+    }
+
+    fun discoverModels() {
+        val selected = provider ?: return
+        if (starting || connected || discovering || endpoint.isBlank() ||
+            (selected.requiresKey && key.isBlank())) return
+        val target = endpoint.trim()
+        val secret = key
+        discovering = true
+        discoveredModels = emptyList()
+        viewModelScope.launch {
+            try {
+                val raw = withContext(Dispatchers.IO) {
+                    python().getModule("mobile_providers").callAttr(
+                        "discover", selected.id, target, secret
+                    ).toString()
+                }
+                val result = JSONObject(raw)
+                val models = result.getJSONArray("models")
+                discoveredModels = (0 until models.length()).map { models.getJSONObject(it).getString("id") }
+                    .distinct()
+                status = if (discoveredModels.isNotEmpty()) "${discoveredModels.size} modelos encontrados"
+                    else "Descoberta: " + result.getString("status")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                status = "Não foi possível consultar os modelos."
+            } finally {
+                discovering = false
+            }
+        }
+    }
+
     fun connect() {
-        if (starting || bridge != null || importing || model.isBlank()) return
+        val selected = provider ?: return
+        if (starting || bridge != null || importing || discovering || model.isBlank() ||
+            (selected.requiresKey && key.isBlank())) return
         val uri = runCatching { java.net.URI(endpoint.trim()) }.getOrNull()
         if (uri?.scheme != "https" || uri.host.isNullOrBlank() ||
             uri.userInfo != null || uri.query != null || uri.fragment != null) {
@@ -146,16 +237,20 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 val active = withContext(kotlinx.coroutines.NonCancellable) {
                     val created = withContext(Dispatchers.IO) {
                         val app = getApplication<Application>()
-                        if (!Python.isStarted()) Python.start(AndroidPlatform(app))
-                        Python.getInstance().getModule("mobile_bridge").callAttr(
+                        python().getModule("mobile_bridge").callAttr(
                             "connect", File(app.filesDir, "agent").absolutePath,
-                            selectedEndpoint, selectedModel, secret
+                            selected.id, selectedEndpoint, selectedModel, secret
                         )
                     }
                     bridge = created
                     created
                 }
-                prefs.edit().putString("endpoint", selectedEndpoint)
+                // Never replay conversation history to a different provider or origin.
+                if (prefs.getString("provider", "openai") != selected.id ||
+                    prefs.getString("endpoint", "") != selectedEndpoint) {
+                    prefs.edit().remove("session").apply()
+                }
+                prefs.edit().putString("provider", selected.id).putString("endpoint", selectedEndpoint)
                     .putString("model", selectedModel).apply()
                 while (isActive) {
                     val batch = withContext(Dispatchers.IO) {
