@@ -31,3 +31,15 @@ The loopback callback only receives the pending authorization; Android's native 
 
 ### 0.3.2: ChatGPT plan transport
 Account-specific model discovery uses Android HTTPS and shows the exact HTTP stage/error code without raw response contents. The KITT adapter uses an explicit `openai-chatgpt-plan` protocol (no unsupported output cap or temperature, developer instead of system messages, completion event required). Only official OpenAI origins accept plan credentials. The UI distinguishes identity authorization from model catalog admission and requires an authorized model. Authentication, catalog and real inference on a device still require verification.
+
+## Antigravity — official ACP agent (0.4.0)
+The Android app is an ACP client, not an inference proxy. The official `agy acp --sandbox` process runs on a supported host under its normal Google account and model settings. Android phone builds of the CLI have not been established. See https://antigravity.google/docs/cli/acp/ and https://antigravity.google/docs/ide/extensions/acp.
+
+On the host, install Antigravity CLI from Google's official instructions; run `agy acp --help` and `agy acp --login` interactively. Use a dedicated non-root account and a trusted disposable project for initial tests. Generate a relay token locally, then start the relay with a TLS certificate trusted by Android:
+
+```sh
+export KITT_ACP_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+python3 host/antigravity_acp.py --workspace /path/to/project --bind 0.0.0.0 --port 8765 --cert /path/to/fullchain.pem --key /path/to/privkey.pem
+```
+
+Alternatively use `--behind-proxy` with the default loopback bind and a trusted HTTPS reverse proxy on the host. Never expose plaintext relay traffic. Restrict network access to your private network/VPN. In the app choose **Antigravity — agente oficial (ACP)**, enter the HTTPS base URL (including port if needed) and the relay token; press Connect. No Google credentials leave the official runtime. Chat text, tool status and cancellation are relayed; one connection at a time, new session on reconnect. The host pins the workspace, denies client-side filesystem/terminal requests and permission prompts, and expires disconnected sessions after 120 s. The official sandbox flag is used, but this is not a comprehensive OS isolation boundary: preauthorized host rules, plugins and tools may still execute. Do not run as root or in a sensitive project. No phone files are synchronized. Model/permission pickers and resume are not implemented in this first ACP iteration. No third-party model entitlement is assumed. Real Google login, CLI interoperability and Android device testing are pending.

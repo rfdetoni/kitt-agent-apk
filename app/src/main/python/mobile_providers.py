@@ -29,6 +29,8 @@ def provider_options():
         "ollama": "Ollama", "lmstudio": "LM Studio",
         "custom": "OpenAI-compatible / NodeXLM / gateway externo",
     }
+    items.append({"id": "antigravity-acp", "name": "Antigravity — agente oficial (ACP)",
+                  "endpoint": "", "editable": True, "requires_key": True})
     items.extend({"id": pid, "name": names[pid], "endpoint": "",
                   "editable": True, "requires_key": pid in GATEWAYS}
                  for pid in REMOTE)

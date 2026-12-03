@@ -80,14 +80,14 @@ private fun AgentScreen(agent: AgentViewModel) {
                 SelectionContainer { Text(agent.status, color = Muted, fontSize = 12.sp) }
             }
             if (agent.connected) {
-                TextButton(onClick = agent::newSession, enabled = !agent.busy) { Text("Novo") }
+                if (!agent.remoteAgent) TextButton(onClick = agent::newSession, enabled = !agent.busy) { Text("Novo") }
                 TextButton(onClick = agent::disconnect) { Text("Sair") }
             } else if (agent.starting) TextButton(onClick = agent::disconnect) { Text("Cancelar") }
         }
         HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Color(0xFF414952))
         if (!agent.connected && !agent.starting) {
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-            Text("Provedor de modelo", fontSize = 20.sp, fontWeight = FontWeight.Medium)
+            Text("Provedor de modelo ou agente", fontSize = 20.sp, fontWeight = FontWeight.Medium)
             Text("Runtime local · APIs oficiais e gateways HTTPS", color = Muted, fontSize = 13.sp)
             Spacer(Modifier.height(16.dp))
             var providerMenu by remember { mutableStateOf(false) }
@@ -107,6 +107,7 @@ private fun AgentScreen(agent: AgentViewModel) {
                 }
             }
             val gatewayHelp = when (agent.providerId) {
+                "antigravity-acp" -> "Agente oficial em computador/servidor. Autentique agy no host, inicie a ponte ACP e informe a URL HTTPS e o token de pareamento. O modelo vem das configurações do agente."
                 "chatgpt-account" -> "Entre no navegador com sua conta ChatGPT e autorize o uso do plano, quando elegível. Não precisa de API key nem gateway."
                 "chatgpt-gateway", "kitt-reverse-proxy" ->
                     "Configure o KITT Reverse Proxy em outro dispositivo e autentique-se nele. Informe aqui o endpoint HTTPS e a chave do gateway, não a senha da conta."
@@ -137,11 +138,12 @@ private fun AgentScreen(agent: AgentViewModel) {
                 }
             } else {
                 OutlinedTextField(agent.key, { agent.key = it }, label = {
-                    Text(if (agent.provider?.requiresKey == true) "Chave API" else "Chave API (opcional)")
+                    Text(if (agent.remoteAgent) "Token de pareamento" else if (agent.provider?.requiresKey == true) "Chave API" else "Chave API (opcional)")
                 }, enabled = !agent.discovering,
                     visualTransformation = PasswordVisualTransformation(), singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
             }
+            if (!agent.remoteAgent) {
             OutlinedButton(onClick = agent::discoverModels,
                 enabled = !agent.discovering && agent.provider != null && agent.endpoint.isNotBlank() &&
                     agent.hasCredential && !agent.signingIn,
@@ -164,14 +166,16 @@ private fun AgentScreen(agent: AgentViewModel) {
             }
             OutlinedTextField(agent.model, { agent.model = it }, label = { Text("Modelo") },
                 singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
             Text("Credenciais de acesso ficam somente nesta sessão. O endpoint receberá os prompts do agente.",
                 color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 12.dp))
-            Button(agent::connect, enabled = agent.provider != null && agent.model.isNotBlank() && !agent.importing &&
+            Button(agent::connect, enabled = agent.provider != null && (agent.remoteAgent || agent.model.isNotBlank()) && !agent.importing &&
                 !agent.discovering && !agent.signingIn && agent.hasCredential, modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(6.dp)) { Text("Conectar") }
+                shape = RoundedCornerShape(6.dp)) { Text(if (agent.remoteAgent) "Conectar agente Antigravity" else "Conectar") }
             Spacer(Modifier.height(12.dp))
-            Text("Perfil inicial de leitura: sem execução autônoma, sem acesso amplo aos arquivos do aparelho.",
+            Text(if (agent.remoteAgent) "O agente opera no workspace do host segundo as regras do Antigravity. Solicitações de permissão são recusadas; permissões previamente autorizadas no host continuam válidas. Arquivos locais não são enviados." else "Perfil inicial de leitura: sem execução autônoma, sem acesso amplo aos arquivos do aparelho.",
                 color = Muted, fontSize = 12.sp)
+            if (!agent.remoteAgent) {
             HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Color(0xFF414952))
             Text("Arquivos do workspace", fontSize = 20.sp, fontWeight = FontWeight.Medium)
             Text("Importe cópias de código ou texto. O agente poderá incluir seu conteúdo no contexto enviado ao provedor configurado. Não selecione segredos.", color = Muted, fontSize = 12.sp)
@@ -189,6 +193,7 @@ private fun AgentScreen(agent: AgentViewModel) {
                     TextButton(onClick = { agent.previewFile(file.name) }, enabled = !agent.importing) { Text("Ver") }
                     TextButton(onClick = { agent.removeImport(file.name) }, enabled = !agent.importing) { Text("Remover cópia") }
                 }
+            }
             }
             }
         } else if (agent.starting) {

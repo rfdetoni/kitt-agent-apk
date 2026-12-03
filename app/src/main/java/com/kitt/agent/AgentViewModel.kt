@@ -59,7 +59,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var busy by mutableStateOf(false)
         private set
-    private var bridge: PyObject? = null
+    private var bridge: AgentTransport? = null
+    val remoteAgent: Boolean get() = providerId == "antigravity-acp"
+    private fun readyStatus() = if (remoteAgent) "Antigravity ACP • remoto" else "KITT local • leitura"
     private var reader: Job? = null
     private var session: String? = null
     private var cwd = ""
@@ -340,7 +342,8 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val selected = provider ?: return
         if (starting || bridge != null || importing || discovering || signingIn) return
         if (!hasCredential) { status = "Autentique-se ou informe a chave do provedor."; return }
-        if (model.isBlank()) { status = "Busque os modelos ou informe um ID válido."; return }
+        if (!remoteAgent && model.isBlank()) { status = "Busque os modelos ou informe um ID válido."; return }
+        if (remoteAgent && key.length < 32) { status = "Informe o token de pareamento do host (32+ caracteres)."; return }
         if (selected.id == "chatgpt-account" && model !in discoveredModels) {
             status = "Consulte os modelos autorizados da conta antes de conectar."; return
         }
@@ -351,21 +354,22 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val selectedEndpoint = endpoint.trim().trimEnd('/')
-        val selectedModel = model.trim()
+        val selectedModel = if (remoteAgent) "" else model.trim()
         val secret = credential() ?: return
         starting = true
         messages = emptyList()
-        status = "Inicializando KITT..."
+        status = if (remoteAgent) "Conectando ao Antigravity..." else "Inicializando KITT..."
         reader = viewModelScope.launch {
             try {
                 // Publish the handle before cancellation can discard the result of startup.
                 val active = withContext(kotlinx.coroutines.NonCancellable) {
                     val created = withContext(Dispatchers.IO) {
                         val app = getApplication<Application>()
-                        python().getModule("mobile_bridge").callAttr(
+                        if (selected.id == "antigravity-acp") RemoteAcpTransport(selectedEndpoint, secret)
+                        else PythonTransport(python().getModule("mobile_bridge").callAttr(
                             "connect", File(app.filesDir, "agent").absolutePath,
                             selected.id, selectedEndpoint, selectedModel, secret
-                        )
+                        ))
                     }
                     bridge = created
                     created
@@ -381,18 +385,18 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     val batch = withContext(Dispatchers.IO) {
                         buildList {
                             repeat(64) {
-                                val line = active.callAttr("poll").toString()
+                                val line = active.poll()
                                 if (line.isEmpty()) return@buildList
                                 add(line)
                             }
                         }
                     }
                     batch.forEach { handle(JSONObject(it)) }
-                    val alive = withContext(Dispatchers.IO) { active.callAttr("alive").toBoolean() }
+                    val alive = withContext(Dispatchers.IO) { active.alive() }
                     if (!alive && batch.isEmpty()) break
                     delay(50)
                 }
-                if (connected || (starting && status == "Inicializando KITT...")) status = "Runtime encerrado."
+                if (connected || (starting && status in setOf("Inicializando KITT...", "Conectando ao Antigravity..."))) status = "Runtime encerrado."
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -401,8 +405,8 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 val active = bridge
                 if (active != null) {
                     withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
-                        runCatching { active.callAttr("stop") }
-                        while (active.callAttr("alive").toBoolean()) delay(100)
+                        runCatching { active.stop() }
+                        while (active.alive()) delay(100)
                     }
                 }
                 bridge = null
@@ -418,7 +422,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun emit(frame: JSONObject) {
         val active = bridge ?: return
-        withContext(Dispatchers.IO) { active.callAttr("send", frame.toString()) }
+        withContext(Dispatchers.IO) { active.send(frame.toString()) }
     }
 
     private suspend fun request(id: Int?, method: String, params: JSONObject) {
@@ -443,6 +447,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 request(1, "initialize", JSONObject().put("protocolVersion", 1))
                 return
             }
+            "mobile/permission_denied" -> {
+                add("status", "Permissão solicitada pelo agente remoto e recusada nesta versão.")
+                return
+            }
             "mobile/error" -> {
                 status = "Erro KITT (" + params.optString("phase", "runtime") + "): " + params.optString("message")
                 return
@@ -450,7 +458,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             "session/update" -> {
                 val update = params.optJSONObject("update") ?: return
                 when (update.optString("sessionUpdate")) {
-                    "agent_message_chunk" -> add("KITT", update.optJSONObject("content")?.optString("text").orEmpty())
+                    "agent_message_chunk" -> add(if (remoteAgent) "Antigravity" else "KITT", update.optJSONObject("content")?.optString("text").orEmpty())
                     "user_message_chunk" -> if (loading) add("Você", update.optJSONObject("content")?.optString("text").orEmpty())
                     "tool_call" -> add("status", "Ferramenta: " + update.optString("title"))
                     "tool_call_update" -> add("status", "Ferramenta: " + update.optString("status"))
@@ -471,7 +479,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val error = frame.optJSONObject("error")
         val result = frame.optJSONObject("result") ?: JSONObject()
         if (id == 1 && error == null) {
-            val saved = prefs.getString("session", null)
+            val saved = if (remoteAgent) null else prefs.getString("session", null)
             loading = saved != null
             val body = JSONObject().put("cwd", cwd).put("mcpServers", JSONArray())
             if (saved != null) body.put("sessionId", saved)
@@ -486,31 +494,31 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (error != null) {
                 status = "Erro KITT (sessão ACP): " + error.optInt("code")
-                bridge?.callAttr("stop")
+                bridge?.stop()
                 return
             }
             session = if (loading) prefs.getString("session", null) else result.optString("sessionId")
             loading = false
             if (session.isNullOrBlank()) {
                 status = "Sessão inválida."
-                bridge?.callAttr("stop")
+                bridge?.stop()
                 return
             }
-            prefs.edit().putString("session", session).apply()
+            if (!remoteAgent) prefs.edit().putString("session", session).apply()
             connected = true
             starting = false
             key = ""
-            status = "KITT local • leitura"
+            status = readyStatus()
         } else if (id == activePromptId) {
             busy = false
             activePromptId = null
             if (error != null) add("status", "Erro: " + error.optString("message"))
             else if (result.optString("stopReason") != "end_turn")
                 add("status", "Turno: " + result.optString("stopReason"))
-            status = "KITT local • leitura"
+            status = readyStatus()
         } else if (error != null) {
             status = "Erro de protocolo ACP: " + error.optInt("code")
-            bridge?.callAttr("stop")
+            bridge?.stop()
         }
     }
 
@@ -550,7 +558,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun newSession() {
-        if (!connected || busy) return
+        if (!connected || busy || remoteAgent) return
         viewModelScope.launch {
             loading = false
             connected = false

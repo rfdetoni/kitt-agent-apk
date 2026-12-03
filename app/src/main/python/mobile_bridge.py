@@ -118,7 +118,7 @@ class Bridge:
         ProviderEndpointTrustStore().trust(provider, endpoint)
         profile = {
             "backend": provider, "protocol": protocol,
-            "base_url": endpoint, "model": model, "supports_tools": protocol !in ("openai-responses", "openai-chatgpt-plan"),
+            "base_url": endpoint, "model": model, "supports_tools": protocol not in ("openai-responses", "openai-chatgpt-plan"),
             "context_window": 8192, "max_output_tokens": 1200,
         }
         if secret:
