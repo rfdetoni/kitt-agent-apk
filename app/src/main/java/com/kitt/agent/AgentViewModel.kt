@@ -396,7 +396,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     if (!alive && batch.isEmpty()) break
                     delay(50)
                 }
-                if (connected || (starting && status in setOf("Inicializando KITT...", "Conectando ao Antigravity..."))) status = "Runtime encerrado."
+                if (!status.startsWith("Erro") && (connected || (starting && status in setOf("Inicializando KITT...", "Conectando ao Antigravity...")))) status = "Runtime encerrado."
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {

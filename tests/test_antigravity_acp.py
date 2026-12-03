@@ -64,6 +64,10 @@ class RelayTest(unittest.TestCase):
                     result = exchange('session/new', {'cwd':'/other','mcpServers':[{'name':'bad'}]}, 2)[-1]['result']
                     self.assertEqual(result['cwd'], root)
                     self.assertEqual(result['mcp'], [])
+                    with self.assertRaises(urllib.error.HTTPError) as foreign:
+                        call('POST', path, {'jsonrpc':'2.0','method':'session/prompt','id':9,
+                                            'params':{'sessionId':'foreign','prompt':[{'type':'text','text':'hi'}]}})
+                    self.assertEqual(foreign.exception.code, 400)
                     frames = exchange('session/prompt', {'sessionId':'test','prompt':[{'type':'text','text':'hi'}]}, 3)
                     self.assertEqual(frames[0]['params']['update']['content']['text'], 'ok')
                     self.assertEqual(frames[-1]['result']['stopReason'], 'end_turn')

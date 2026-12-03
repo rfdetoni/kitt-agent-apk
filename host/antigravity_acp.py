@@ -26,9 +26,17 @@ class Agent:
         self.closed = threading.Event()
         self.frames = queue.Queue(maxsize=64)
         self.write_lock = threading.Lock()
+        self.close_lock = threading.Lock()
+        self.state_lock = threading.Lock()
+        self.initialize_id = None
+        self.initialized = False
+        self.new_id = None
+        self.session_id = None
+        env = os.environ.copy()
+        env.pop("KITT_ACP_TOKEN", None)
         self.proc = subprocess.Popen(command, cwd=cwd, stdin=subprocess.PIPE,
                                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                     start_new_session=(os.name == "posix"))
+                                     env=env, start_new_session=(os.name == "posix"))
         threading.Thread(target=self.read, daemon=True).start()
 
     def write(self, frame):
@@ -63,6 +71,18 @@ class Agent:
                         self.write({"jsonrpc": "2.0", "id": frame["id"],
                                     "error": {"code": -32601, "message": "Client capability unavailable"}})
                         continue
+                with self.state_lock:
+                    if "method" not in frame and "id" in frame:
+                        if self.initialize_id is not None and frame["id"] == self.initialize_id:
+                            result = frame.get("result")
+                            self.initialized = isinstance(result, dict) and result.get("protocolVersion") == 1
+                            self.initialize_id = None
+                        elif self.new_id is not None and frame["id"] == self.new_id:
+                            result = frame.get("result")
+                            sid = result.get("sessionId") if isinstance(result, dict) else None
+                            if isinstance(sid, str) and 0 < len(sid) <= 512:
+                                self.session_id = sid
+                            self.new_id = None
                 self.frames.put(frame, timeout=5)
         except (OSError, ValueError, queue.Full):
             pass
@@ -78,6 +98,22 @@ class Agent:
         params = frame.get("params")
         if not isinstance(params, dict):
             raise ValueError("invalid params")
+        request_id = frame.get("id")
+        if method != "session/cancel" and type(request_id) is not int:
+            raise ValueError("integer request id required")
+        if method == "session/cancel" and "id" in frame:
+            raise ValueError("cancellation must be a notification")
+        with self.state_lock:
+            if method == "initialize":
+                if self.initialized or self.initialize_id is not None:
+                    raise ValueError("already initialized")
+                self.initialize_id = request_id
+            elif method == "session/new":
+                if not self.initialized or self.new_id is not None or self.session_id is not None:
+                    raise ValueError("invalid session lifecycle")
+                self.new_id = request_id
+            elif not self.session_id or params.get("sessionId") != self.session_id:
+                raise ValueError("session does not belong to connection")
         if method == "initialize":
             params = {"protocolVersion": 1, "clientCapabilities": {}}
         elif method == "session/new":
@@ -111,9 +147,10 @@ class Agent:
         return {"frames": items, "alive": not self.closed.is_set() or not self.frames.empty()}
 
     def close(self):
-        if self.closed.is_set():
-            return
-        self.closed.set()
+        with self.close_lock:
+            if self.closed.is_set():
+                return
+            self.closed.set()
         try:
             if self.proc.poll() is None:
                 if os.name == "posix":
@@ -131,6 +168,13 @@ class Agent:
                     self.proc.wait(timeout=2)
         except (OSError, subprocess.TimeoutExpired):
             pass
+        finally:
+            if self.proc.poll() is not None:
+                for pipe in (self.proc.stdin, self.proc.stdout):
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
 
 
 class Relay(ThreadingHTTPServer):

@@ -65,6 +65,7 @@ internal class RemoteAcpTransport(endpoint: String, token: String) : AgentTransp
                 JSONObject().put("cwd", opened.getString("cwd"))))
             while (!stopped.get()) {
                 repeat(16) {
+                    if (stopped.get()) return@repeat
                     val next = input.poll() ?: return@repeat
                     request("POST", activePath, token, next)
                 }
