@@ -18,6 +18,13 @@ class ProviderTests(unittest.TestCase):
                          "kitt-reverse-proxy")
         self.assertEqual(resolve_provider("custom", "https://node.example/v1", "")[1],
                          "openai-compatible")
+        self.assertEqual(resolve_provider("chatgpt-gateway", "https://gateway.example", "key")[:2],
+                         ("kitt-reverse-proxy", "kitt-reverse-proxy"))
+        for provider in ("antigravity-gateway", "codex-gateway"):
+            self.assertEqual(resolve_provider(provider, "https://gateway.example/v1", "key")[1],
+                             "openai-compatible")
+            with self.assertRaises(ValueError):
+                resolve_provider(provider, "https://gateway.example", "")
         for provider in ("antigravity", "chatgpt", "unknown"):
             with self.assertRaises(ValueError):
                 resolve_provider(provider, "https://gateway.example", "key")

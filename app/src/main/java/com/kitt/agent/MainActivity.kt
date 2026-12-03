@@ -102,9 +102,16 @@ private fun AgentScreen(agent: AgentViewModel) {
                     }
                 }
             }
-            if (agent.providerId == "kitt-reverse-proxy") {
-                Text("Use um gateway KITT autorizado em outro dispositivo. O login de ChatGPT, Gemini ou outros serviços ocorre no gateway. Antigravity/Codex dependem de uma integração disponível e autorizada no servidor.",
-                    color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+            val gatewayHelp = when (agent.providerId) {
+                "chatgpt-gateway", "kitt-reverse-proxy" ->
+                    "Configure o KITT Reverse Proxy em outro dispositivo e autentique-se nele. Informe aqui o endpoint HTTPS e a chave do gateway, não a senha da conta."
+                "antigravity-gateway", "codex-gateway" ->
+                    "Requer um servidor externo com uma integração autorizada que exponha uma API OpenAI-compatible. O APK não inclui o harness nem o login da conta."
+                "openai" -> "Use uma chave da plataforma OpenAI API. Uma assinatura ChatGPT não é uma chave API."
+                else -> null
+            }
+            gatewayHelp?.let {
+                Text(it, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
             }
             OutlinedTextField(agent.endpoint, agent::changeEndpoint, label = { Text("Endpoint HTTPS") },
                 readOnly = agent.provider?.editable != true || agent.discovering,
