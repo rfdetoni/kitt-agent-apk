@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 
 
 DIRECT = ("openai", "anthropic", "gemini", "openrouter", "groq", "deepseek")
+CHATGPT = "chatgpt-account"
 REMOTE = ("chatgpt-gateway", "antigravity-gateway", "codex-gateway",
           "kitt-reverse-proxy", "ollama", "lmstudio", "custom")
 GATEWAYS = ("chatgpt-gateway", "antigravity-gateway", "codex-gateway", "kitt-reverse-proxy")
@@ -13,11 +14,13 @@ COMPATIBLE = ("antigravity-gateway", "codex-gateway", "custom")
 def provider_options():
     from kitt.llm.catalog import BUILTIN_PROVIDERS
     catalog = {item.id: item for item in BUILTIN_PROVIDERS}
-    items = [
+    items = [{"id": CHATGPT, "name": "ChatGPT — entrar com a conta",
+              "endpoint": "https://api.openai.com", "editable": False, "requires_key": False}]
+    items.extend(
         {"id": pid, "name": catalog[pid].name, "endpoint": catalog[pid].base_url,
          "editable": False, "requires_key": True}
         for pid in DIRECT
-    ]
+    )
     names = {
         "chatgpt-gateway": "ChatGPT — gateway KITT",
         "antigravity-gateway": "Antigravity — gateway externo",
@@ -35,13 +38,17 @@ def provider_options():
 def resolve_provider(provider, endpoint, secret):
     from kitt.llm.catalog import BUILTIN_PROVIDERS
     catalog = {item.id: item for item in BUILTIN_PROVIDERS}
-    if provider not in DIRECT + REMOTE:
+    if provider not in DIRECT + REMOTE + (CHATGPT,):
         raise ValueError("Unsupported provider")
     endpoint = endpoint.strip().rstrip("/")
     url = urlsplit(endpoint)
     if (url.scheme != "https" or not url.hostname or url.username or
             url.password or url.query or url.fragment):
         raise ValueError("HTTPS endpoint required")
+    if provider == CHATGPT:
+        if endpoint != "https://api.openai.com" or not secret.strip():
+            raise ValueError("Official ChatGPT account authentication required")
+        return "openai", "openai-responses", endpoint
     if provider in DIRECT:
         official = catalog[provider].base_url.rstrip("/")
         if endpoint != official:

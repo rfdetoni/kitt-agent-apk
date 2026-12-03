@@ -38,6 +38,15 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var model by mutableStateOf(prefs.getString("model", "").orEmpty())
     var key by mutableStateOf("")
+    var signingIn by mutableStateOf(false)
+        private set
+    var accountReady by mutableStateOf(false)
+        private set
+    private var chatGptSession: ChatGptSession? = null
+    private var loginAttempt: PyObject? = null
+    private var loginCancelled = false
+    val hasCredential: Boolean get() = if (providerId == "chatgpt-account") accountReady else
+        (provider?.requiresKey != true || key.isNotBlank())
     var messages by mutableStateOf(listOf<ChatMessage>())
         private set
     var status by mutableStateOf("Desconectado")
@@ -164,8 +173,87 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun signInChatGpt(openBrowser: (String) -> Unit) {
+        if (signingIn || starting || connected || discovering || providerId != "chatgpt-account") return
+        signingIn = true
+        loginCancelled = false
+        accountReady = false
+        chatGptSession = null
+        status = "Preparando login oficial..."
+        val host = prefs.getString("chatgptHost", null) ?: ("urn:uuid:" + java.util.UUID.randomUUID()).also {
+            prefs.edit().putString("chatgptHost", it).apply()
+        }
+        val clientId = prefs.getString("chatgptClientId", "").orEmpty()
+        val subject = prefs.getString("chatgptSubject", null)
+        viewModelScope.launch {
+            try {
+                val attempt = withContext(Dispatchers.IO) {
+                    python().getModule("mobile_chatgpt").callAttr("begin", host, clientId)
+                }
+                loginAttempt = attempt
+                if (loginCancelled) attempt.callAttr("cancel")
+                else {
+                    val url = withContext(Dispatchers.IO) { attempt.callAttr("authorization_url").toString() }
+                    try {
+                        openBrowser(url)
+                        status = "Autorize a conta no navegador e retorne ao KITT."
+                    } catch (_: Exception) {
+                        attempt.callAttr("cancel")
+                    }
+                }
+                val result = withContext(Dispatchers.IO) { JSONObject(attempt.callAttr("finish").toString()) }
+                if (loginCancelled) { status = "Login cancelado."; return@launch }
+                if (result.has("error")) {
+                    status = "Login ChatGPT: " + result.optString("error")
+                    return@launch
+                }
+                val verified = withContext(Dispatchers.Default) { ChatGptIdentity.verify(result, subject) }
+                chatGptSession = verified
+                accountReady = true
+                if (clientId != verified.clientId) prefs.edit().remove("session").apply()
+                prefs.edit().putString("chatgptClientId", verified.clientId)
+                    .putString("chatgptSubject", verified.subject).apply()
+                status = "Conta autorizada. Consultando modelos..."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                loginAttempt?.callAttr("cancel")
+                throw e
+            } catch (_: Exception) {
+                status = "Falha na autenticação ou validação da conta ChatGPT."
+            } finally {
+                loginAttempt = null
+                signingIn = false
+            }
+            if (accountReady) discoverModels()
+        }
+    }
+
+    fun cancelLogin() {
+        loginCancelled = true
+        loginAttempt?.callAttr("cancel")
+    }
+
+    fun forgetChatGptAccount() {
+        if (signingIn || connected || starting || discovering) return
+        chatGptSession = null
+        accountReady = false
+        discoveredModels = emptyList()
+        model = ""
+        prefs.edit().remove("chatgptClientId").remove("chatgptSubject").remove("session").apply()
+        status = "Conta removida do aplicativo."
+    }
+
+    private fun credential(): String? {
+        if (providerId != "chatgpt-account") return key
+        val active = chatGptSession
+        if (active != null && active.valid()) return active.accessToken
+        accountReady = false
+        chatGptSession = null
+        status = "Entre com a conta ChatGPT para continuar."
+        return null
+    }
+
     fun chooseProvider(id: String) {
-        if (starting || connected || discovering) return
+        if (starting || connected || discovering || signingIn) return
         val selected = providers.firstOrNull { it.id == id } ?: return
         if (id == providerId) return
         providerId = id
@@ -185,10 +273,11 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     fun discoverModels() {
         val selected = provider ?: return
-        if (starting || connected || discovering || endpoint.isBlank() ||
-            (selected.requiresKey && key.isBlank())) return
+        if (starting || connected || discovering || signingIn) return
+        if (endpoint.isBlank()) { status = "Informe o endpoint."; return }
+        if (!hasCredential) { status = "Autentique-se ou informe a chave do provedor."; return }
         val target = endpoint.trim()
-        val secret = key
+        val secret = credential() ?: return
         discovering = true
         discoveredModels = emptyList()
         viewModelScope.launch {
@@ -202,8 +291,15 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 val models = result.getJSONArray("models")
                 discoveredModels = (0 until models.length()).map { models.getJSONObject(it).getString("id") }
                     .distinct()
+                if (model !in discoveredModels && discoveredModels.isNotEmpty()) model = discoveredModels.first()
                 status = if (discoveredModels.isNotEmpty()) "${discoveredModels.size} modelos encontrados"
-                    else "Descoberta: " + result.getString("status")
+                    else when (result.getString("status")) {
+                        "AUTH_INVALID", "AUTH_REQUIRED" -> "Credencial recusada pelo provedor (401/403)."
+                        "RATE_LIMITED" -> "Limite de requisições atingido (429)."
+                        "TIMEOUT" -> "Tempo limite ao conectar ao provedor."
+                        "UNREACHABLE" -> "Endpoint inacessível. Verifique a rede, HTTPS e servidor."
+                        else -> "Descoberta: " + result.getString("status")
+                    }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -216,8 +312,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     fun connect() {
         val selected = provider ?: return
-        if (starting || bridge != null || importing || discovering || model.isBlank() ||
-            (selected.requiresKey && key.isBlank())) return
+        if (starting || bridge != null || importing || discovering || signingIn) return
+        if (!hasCredential) { status = "Autentique-se ou informe a chave do provedor."; return }
+        if (model.isBlank()) { status = "Busque os modelos ou informe um ID válido."; return }
         val uri = runCatching { java.net.URI(endpoint.trim()) }.getOrNull()
         if (uri?.scheme != "https" || uri.host.isNullOrBlank() ||
             uri.userInfo != null || uri.query != null || uri.fragment != null) {
@@ -226,8 +323,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         }
         val selectedEndpoint = endpoint.trim().trimEnd('/')
         val selectedModel = model.trim()
-        val secret = key
-        key = ""
+        val secret = credential() ?: return
         starting = true
         messages = emptyList()
         status = "Inicializando KITT..."
@@ -267,7 +363,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     if (!alive && batch.isEmpty()) break
                     delay(50)
                 }
-                if (connected || starting) status = "Runtime encerrado."
+                if (connected || (starting && !status.startsWith("Erro"))) status = "Runtime encerrado."
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -319,8 +415,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             "mobile/error" -> {
-                status = "Erro ao iniciar KITT: " + params.optString("message")
-                starting = false
+                status = "Erro KITT (" + params.optString("phase", "runtime") + "): " + params.optString("message")
                 return
             }
             "session/update" -> {
@@ -375,6 +470,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             prefs.edit().putString("session", session).apply()
             connected = true
             starting = false
+            key = ""
             status = "KITT local • leitura"
         } else if (id == activePromptId) {
             busy = false

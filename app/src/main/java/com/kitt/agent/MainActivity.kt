@@ -1,6 +1,9 @@
 package com.kitt.agent
 
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -52,6 +55,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AgentScreen(agent: AgentViewModel) {
+    val context = LocalContext.current
     var input by remember { mutableStateOf("") }
     val list = rememberLazyListState()
     val messages = agent.messages
@@ -89,7 +93,7 @@ private fun AgentScreen(agent: AgentViewModel) {
             var providerMenu by remember { mutableStateOf(false) }
             Box(Modifier.fillMaxWidth()) {
                 OutlinedButton(onClick = { providerMenu = true },
-                    enabled = agent.providers.isNotEmpty() && !agent.discovering,
+                    enabled = agent.providers.isNotEmpty() && !agent.discovering && !agent.signingIn,
                     modifier = Modifier.fillMaxWidth()) {
                     Text(agent.provider?.name ?: "Carregando provedores...")
                 }
@@ -103,6 +107,7 @@ private fun AgentScreen(agent: AgentViewModel) {
                 }
             }
             val gatewayHelp = when (agent.providerId) {
+                "chatgpt-account" -> "Entre no navegador com sua conta ChatGPT e autorize o uso do plano, quando elegível. Não precisa de API key nem gateway."
                 "chatgpt-gateway", "kitt-reverse-proxy" ->
                     "Configure o KITT Reverse Proxy em outro dispositivo e autentique-se nele. Informe aqui o endpoint HTTPS e a chave do gateway, não a senha da conta."
                 "antigravity-gateway", "codex-gateway" ->
@@ -116,14 +121,29 @@ private fun AgentScreen(agent: AgentViewModel) {
             OutlinedTextField(agent.endpoint, agent::changeEndpoint, label = { Text("Endpoint HTTPS") },
                 readOnly = agent.provider?.editable != true || agent.discovering,
                 singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(agent.key, { agent.key = it }, label = {
-                Text(if (agent.provider?.requiresKey == true) "Chave API" else "Chave API (opcional)")
-            }, enabled = !agent.discovering,
-                visualTransformation = PasswordVisualTransformation(), singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            if (agent.providerId == "chatgpt-account") {
+                Button(onClick = {
+                    agent.signInChatGpt { url ->
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                    }
+                }, enabled = !agent.signingIn && !agent.discovering,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Text(if (agent.accountReady) "Reautorizar conta ChatGPT" else "Continue with ChatGPT")
+                }
+                if (agent.signingIn) TextButton(onClick = agent::cancelLogin) { Text("Cancelar login") }
+                else TextButton(onClick = agent::forgetChatGptAccount, enabled = !agent.discovering) {
+                    Text("Trocar conta")
+                }
+            } else {
+                OutlinedTextField(agent.key, { agent.key = it }, label = {
+                    Text(if (agent.provider?.requiresKey == true) "Chave API" else "Chave API (opcional)")
+                }, enabled = !agent.discovering,
+                    visualTransformation = PasswordVisualTransformation(), singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
             OutlinedButton(onClick = agent::discoverModels,
                 enabled = !agent.discovering && agent.provider != null && agent.endpoint.isNotBlank() &&
-                    (agent.provider?.requiresKey != true || agent.key.isNotBlank()),
+                    agent.hasCredential && !agent.signingIn,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 Text(if (agent.discovering) "Consultando..." else "Buscar modelos")
             }
@@ -143,10 +163,10 @@ private fun AgentScreen(agent: AgentViewModel) {
             }
             OutlinedTextField(agent.model, { agent.model = it }, label = { Text("Modelo") },
                 singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
-            Text("A chave fica somente na sessão. O endpoint receberá os prompts do agente.",
+            Text("Credenciais de acesso ficam somente nesta sessão. O endpoint receberá os prompts do agente.",
                 color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 12.dp))
             Button(agent::connect, enabled = agent.provider != null && agent.model.isNotBlank() && !agent.importing &&
-                !agent.discovering && (agent.provider?.requiresKey != true || agent.key.isNotBlank()), modifier = Modifier.fillMaxWidth(),
+                !agent.discovering && !agent.signingIn && agent.hasCredential, modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(6.dp)) { Text("Conectar") }
             Spacer(Modifier.height(12.dp))
             Text("Perfil inicial de leitura: sem execução autônoma, sem acesso amplo aos arquivos do aparelho.",

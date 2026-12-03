@@ -13,6 +13,13 @@ class ProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             resolve_provider("openai", "https://api.openai.com", "")
 
+    def test_chatgpt_account_requires_official_origin(self):
+        self.assertEqual(resolve_provider("chatgpt-account", "https://api.openai.com", "token"),
+                         ("openai", "openai-responses", "https://api.openai.com"))
+        for endpoint, token in (("https://other.example", "token"), ("https://api.openai.com", "")):
+            with self.assertRaises(ValueError):
+                resolve_provider("chatgpt-account", endpoint, token)
+
     def test_gateway_and_custom_protocols(self):
         self.assertEqual(resolve_provider("kitt-reverse-proxy", "https://gateway.example", "key")[1],
                          "kitt-reverse-proxy")

@@ -36,6 +36,7 @@ class Bridge:
         self.input = Input()
         self.events = queue.Queue(maxsize=2048)
         self.closed = threading.Event()
+        self.phase = "preparando workspace"
         self.thread = threading.Thread(
             target=self._run, args=(root, backend, protocol, endpoint, model, secret),
             name="kitt-mobile", daemon=True
@@ -79,7 +80,7 @@ class Bridge:
             # Exception text may contain credentials or request payloads.
             try:
                 self.events.put_nowait(json.dumps({
-                    "method": "mobile/error", "params": {"message": type(exc).__name__}
+                    "method": "mobile/error", "params": {"message": type(exc).__name__, "phase": self.phase}
                 }))
             except queue.Full:
                 pass
@@ -95,6 +96,7 @@ class Bridge:
         workspace.mkdir(mode=0o700, exist_ok=True)
         os.chdir(workspace)
 
+        self.phase = "importando runtime"
         from kitt.acp.server import ACPServer
         from kitt.core.autonomy_store import AutonomyStore
         from kitt.core.runtime import KittRuntime
@@ -102,12 +104,13 @@ class Bridge:
         from kitt.llm.auth import ProviderAuthService
         from kitt.llm.endpoint_security import ProviderEndpointTrustStore
 
+        self.phase = "configurando provedor"
         provider = backend
         auth = ProviderAuthService()
         ProviderEndpointTrustStore().trust(provider, endpoint)
         profile = {
             "backend": provider, "protocol": protocol,
-            "base_url": endpoint, "model": model, "supports_tools": True,
+            "base_url": endpoint, "model": model, "supports_tools": protocol != "openai-responses",
             "context_window": 8192, "max_output_tokens": 1200,
         }
         if secret:
@@ -120,6 +123,7 @@ class Bridge:
             )}
         }
         (workspace / ".kitt-router.json").write_text(json.dumps(route), encoding="utf-8")
+        self.phase = "configurando segurança e histórico"
         AutonomyStore(str(workspace)).set_preset("read_only")
         config = RuntimeConfig(
             daemon_enabled=False, daemon_auto_start=False,
@@ -131,8 +135,11 @@ class Bridge:
         )
         runtime = None
         try:
+            self.phase = "construindo runtime"
             runtime = KittRuntime.build(str(workspace), config=config)
+            self.phase = "iniciando runtime"
             await runtime.start()
+            self.phase = "sessão ACP"
             self.events.put_nowait(json.dumps({"method": "mobile/ready", "params": {
                 "cwd": str(workspace)
             }}))
