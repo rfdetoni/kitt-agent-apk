@@ -183,7 +183,8 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val host = prefs.getString("chatgptHost", null) ?: ("urn:uuid:" + java.util.UUID.randomUUID()).also {
             prefs.edit().putString("chatgptHost", it).apply()
         }
-        val clientId = prefs.getString("chatgptClientId", "").orEmpty()
+        val clientId = prefs.getString("chatgptClientId", null)
+            ?: prefs.getString("chatgptPendingClientId", "").orEmpty()
         val subject = prefs.getString("chatgptSubject", null)
         viewModelScope.launch {
             try {
@@ -201,24 +202,41 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                         attempt.callAttr("cancel")
                     }
                 }
-                val result = withContext(Dispatchers.IO) { JSONObject(attempt.callAttr("finish").toString()) }
+                val callback = withContext(Dispatchers.IO) { JSONObject(attempt.callAttr("finish").toString()) }
                 if (loginCancelled) { status = "Login cancelado."; return@launch }
-                if (result.has("error")) {
-                    status = "Login ChatGPT: " + result.optString("error")
+                if (callback.has("error")) {
+                    status = "Login ChatGPT: " + callback.optString("error")
                     return@launch
                 }
+                // Keep the issued registration if code exchange fails. It is not an authenticated account.
+                prefs.edit().putString("chatgptPendingClientId", callback.getString("client_id")).apply()
+                status = "Autorização recebida. Trocando código..."
+                val result = withContext(Dispatchers.IO) { ChatGptHttp.exchange(callback) }
+                if (loginCancelled) { status = "Login cancelado."; return@launch }
+                status = "Verificando assinatura e permissões..."
                 val verified = withContext(Dispatchers.Default) { ChatGptIdentity.verify(result, subject) }
+                if (loginCancelled) { status = "Login cancelado."; return@launch }
                 chatGptSession = verified
                 accountReady = true
                 if (clientId != verified.clientId) prefs.edit().remove("session").apply()
                 prefs.edit().putString("chatgptClientId", verified.clientId)
-                    .putString("chatgptSubject", verified.subject).apply()
+                    .putString("chatgptSubject", verified.subject).remove("chatgptPendingClientId").apply()
                 status = "Conta autorizada. Consultando modelos..."
             } catch (e: kotlinx.coroutines.CancellationException) {
                 loginAttempt?.callAttr("cancel")
                 throw e
+            } catch (e: LoginFailure) {
+                status = "Login ChatGPT: " + e.code
+            } catch (e: IllegalArgumentException) {
+                val allowed = setOf("INVALID_ID_TOKEN", "INVALID_SIGNING_HEADER", "INVALID_SIGNATURE",
+                    "INVALID_ISSUER", "INVALID_AUDIENCE", "INVALID_TOKEN_TIME", "INVALID_SUBJECT",
+                    "INVALID_NONCE", "ACCOUNT_MISMATCH", "PLAN_PERMISSION_MISSING", "INVALID_ACCESS_TOKEN")
+                val code = e.message?.takeIf { it in allowed } ?: "IDENTITY_INVALID"
+                status = if (code == "PLAN_PERMISSION_MISSING")
+                    "Conta identificada, mas uso do plano não autorizado (PLAN_PERMISSION_MISSING)."
+                else "Login ChatGPT: " + code
             } catch (_: Exception) {
-                status = "Falha na autenticação ou validação da conta ChatGPT."
+                status = "Login ChatGPT: IDENTITY_OR_PROTOCOL_ERROR"
             } finally {
                 loginAttempt = null
                 signingIn = false
@@ -238,7 +256,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         accountReady = false
         discoveredModels = emptyList()
         model = ""
-        prefs.edit().remove("chatgptClientId").remove("chatgptSubject").remove("session").apply()
+        prefs.edit().remove("chatgptClientId").remove("chatgptSubject").remove("chatgptPendingClientId").remove("session").apply()
         status = "Conta removida do aplicativo."
     }
 

@@ -11,12 +11,9 @@ import re
 import secrets
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from kitt.llm.http_security import secure_urlopen
 
 AUTH = "https://auth.openai.com"
 RESOURCE = "https://api.openai.com/v1"
@@ -25,23 +22,6 @@ SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.
 
 class SignInError(RuntimeError):
     pass
-
-
-def _request_json(url, fields=None):
-    req = urllib.request.Request(
-        url,
-        data=urllib.parse.urlencode(fields).encode("ascii") if fields is not None else None,
-        headers={"Accept": "application/json",
-                 **({"Content-Type": "application/x-www-form-urlencoded"} if fields is not None else {})},
-    )
-    try:
-        with secure_urlopen(req, timeout=15, max_body_bytes=1024 * 1024) as response:
-            data = json.loads(response.read())
-            if not isinstance(data, dict):
-                raise SignInError("INVALID_RESPONSE")
-            return data
-    except urllib.error.HTTPError as exc:
-        raise SignInError("HTTP_" + str(exc.code)) from None
 
 
 class SignIn:
@@ -69,7 +49,11 @@ class SignIn:
                 if parts.path != "/auth/callback" or len(self.path) > 16384:
                     self.send_error(404)
                     return
-                query = urllib.parse.parse_qs(parts.query, max_num_fields=20)
+                try:
+                    query = urllib.parse.parse_qs(parts.query, max_num_fields=20)
+                except ValueError:
+                    self.send_error(400)
+                    return
                 state = query.get("state", [])
                 if (len(state) != 1 or
                         not hmac.compare_digest(state[0], owner.state)):
@@ -79,7 +63,10 @@ class SignIn:
                     self.send_error(400)
                     return
                 owner.result = {name: values[0] for name, values in query.items()}
-                body = b"Authorization received. Return to KITT Agent to finish sign-in."
+                if owner.result.get("error"):
+                    body = b"Authorization not granted. Return to KITT Agent for details."
+                else:
+                    body = b"Authorization received. Return to KITT Agent to finish sign-in."
                 self.send_response(200)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
                 self.send_header("Cache-Control", "no-store")
@@ -122,7 +109,8 @@ class SignIn:
                 raise SignInError("TIMEOUT")
             callback = self.result
             if callback.get("error"):
-                raise SignInError("AUTH_DENIED")
+                code = callback["error"]
+                raise SignInError("AUTH_DENIED" if code == "access_denied" else "AUTH_CALLBACK_ERROR")
             issued = callback.get("client_id") or self.client_id
             if not issued or (self.client_id and issued != self.client_id):
                 raise SignInError("CLIENT_MISMATCH")
@@ -131,15 +119,12 @@ class SignIn:
             code = callback.get("code", "")
             if not code or len(code) > 8192:
                 raise SignInError("INVALID_CODE")
-            token = _request_json(AUTH + "/api/accounts/oauth/token", {
+            return json.dumps({"client_id": issued, "nonce": self.nonce,
+                               "form": urllib.parse.urlencode({
                 "grant_type": "authorization_code", "client_id": issued,
                 "code": code, "code_verifier": self.verifier,
                 "redirect_uri": self.redirect, "resource": RESOURCE,
-            })
-            # Kotlin verifies signed identity before storing or using access_token.
-            jwks = _request_json(AUTH + "/.well-known/jwks.json")
-            return json.dumps({"client_id": issued, "nonce": self.nonce,
-                               "token": token, "jwks": jwks})
+            })})
         except SignInError as exc:
             return json.dumps({"error": str(exc)})
         except Exception:
