@@ -6,6 +6,7 @@ import queue
 import threading
 from pathlib import Path
 from mobile_providers import resolve_provider
+from mobile_diagnostics import exception_report
 
 
 class Input:
@@ -77,10 +78,11 @@ class Bridge:
         try:
             asyncio.run(self._serve(root, backend, protocol, endpoint, model, secret))
         except Exception as exc:
-            # Exception text may contain credentials or request payloads.
+            # Preserve the traceback without locals or known credentials.
             try:
                 self.events.put_nowait(json.dumps({
-                    "method": "mobile/error", "params": {"message": type(exc).__name__, "phase": self.phase}
+                    "method": "mobile/error", "params": {"message": type(exc).__name__, "phase": self.phase,
+                                                       "details": exception_report(exc, secret)}
                 }))
             except queue.Full:
                 pass

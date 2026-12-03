@@ -78,7 +78,8 @@ internal class RemoteAcpTransport(endpoint: String, token: String) : AgentTransp
         } catch (e: Exception) {
             if (!stopped.get()) output.offer(JSONObject().put("method", "mobile/error")
                 .put("params", JSONObject().put("phase", "Antigravity ACP")
-                    .put("message", if (e is RemoteFailure) e.code else e.javaClass.simpleName)).toString())
+                    .put("message", if (e is RemoteFailure) e.code else e.javaClass.simpleName)
+                    .put("details", Diagnostics.redact(Diagnostics.exception(e), listOf(token)))).toString())
         } finally {
             sessionPath?.let { runCatching { request("DELETE", it, token) } }
             stopped.set(true)

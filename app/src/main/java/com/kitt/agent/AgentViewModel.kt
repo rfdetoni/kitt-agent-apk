@@ -53,6 +53,22 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var status by mutableStateOf("Desconectado")
         private set
+    var diagnostic by mutableStateOf<String?>(null)
+        private set
+    private var activeSecret = ""
+
+    fun clearDiagnostic() { diagnostic = null }
+
+    private fun failure(summary: String, phase: String, detail: String, secret: String = "") {
+        val secrets = listOf(key, activeSecret, secret, chatGptSession?.accessToken.orEmpty())
+        status = Diagnostics.redact(summary, secrets).take(300)
+        diagnostic = Diagnostics.report(phase, providerId, model, detail, secrets)
+    }
+
+    private fun failure(summary: String, phase: String, error: Throwable,
+                        secret: String = "", includeMessage: Boolean = true) {
+        failure(summary, phase, Diagnostics.exception(error, includeMessage), secret)
+    }
     var connected by mutableStateOf(false)
         private set
     var starting by mutableStateOf(false)
@@ -180,6 +196,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     fun signInChatGpt(openBrowser: (String) -> Unit) {
         if (signingIn || starting || connected || discovering || providerId != "chatgpt-account") return
         signingIn = true
+        clearDiagnostic()
+        discoveredModels = emptyList()
+        modelNames = emptyMap()
         loginCancelled = false
         accountReady = false
         chatGptSession = null
@@ -209,7 +228,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 val callback = withContext(Dispatchers.IO) { JSONObject(attempt.callAttr("finish").toString()) }
                 if (loginCancelled) { status = "Login cancelado."; return@launch }
                 if (callback.has("error")) {
-                    status = "Login ChatGPT: " + callback.optString("error")
+                    failure("Login ChatGPT: " + callback.optString("error"), "OAuth callback", callback.optString("error"))
                     return@launch
                 }
                 // Keep the issued registration if code exchange fails. It is not an authenticated account.
@@ -230,17 +249,18 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 loginAttempt?.callAttr("cancel")
                 throw e
             } catch (e: LoginFailure) {
-                status = "Login ChatGPT: " + e.code
+                failure("Login ChatGPT: " + e.code, "OAuth HTTPS", e)
             } catch (e: IllegalArgumentException) {
                 val allowed = setOf("INVALID_ID_TOKEN", "INVALID_SIGNING_HEADER", "INVALID_SIGNATURE",
                     "INVALID_ISSUER", "INVALID_AUDIENCE", "INVALID_TOKEN_TIME", "INVALID_SUBJECT",
                     "INVALID_NONCE", "ACCOUNT_MISMATCH", "PLAN_PERMISSION_MISSING", "INVALID_ACCESS_TOKEN")
                 val code = e.message?.takeIf { it in allowed } ?: "IDENTITY_INVALID"
-                status = if (code == "PLAN_PERMISSION_MISSING")
+                val summary = if (code == "PLAN_PERMISSION_MISSING")
                     "Conta identificada, mas uso do plano não autorizado (PLAN_PERMISSION_MISSING)."
                 else "Login ChatGPT: " + code
-            } catch (_: Exception) {
-                status = "Login ChatGPT: IDENTITY_OR_PROTOCOL_ERROR"
+                failure(summary, "Validação OAuth", "$code\n" + Diagnostics.exception(e, false))
+            } catch (e: Exception) {
+                failure("Login ChatGPT: IDENTITY_OR_PROTOCOL_ERROR", "Validação OAuth", e, includeMessage = false)
             } finally {
                 loginAttempt = null
                 signingIn = false
@@ -283,12 +303,16 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         model = ""
         key = ""
         discoveredModels = emptyList()
+        modelNames = emptyMap()
+        clearDiagnostic()
         status = "Provedor selecionado"
     }
 
     fun changeEndpoint(value: String) {
         endpoint = value
         discoveredModels = emptyList()
+        modelNames = emptyMap()
+        model = ""
         // A credential entered for an earlier origin must not follow a URL edit.
         key = ""
     }
@@ -301,7 +325,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val target = endpoint.trim()
         val secret = credential() ?: return
         discovering = true
+        clearDiagnostic()
         discoveredModels = emptyList()
+        modelNames = emptyMap()
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -317,7 +343,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 discoveredModels = (0 until models.length()).map { models.getJSONObject(it).getString("id") }
                     .distinct()
-                if (model !in discoveredModels && discoveredModels.isNotEmpty()) model = discoveredModels.first()
+                if (model !in discoveredModels) model = discoveredModels.firstOrNull().orEmpty()
                 status = if (discoveredModels.isNotEmpty()) "${discoveredModels.size} modelos encontrados"
                     else when (result.getString("status")) {
                         "AUTH_INVALID", "AUTH_REQUIRED" -> "Credencial recusada pelo provedor (401/403)."
@@ -326,12 +352,13 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                         "UNREACHABLE" -> "Endpoint inacessível. Verifique a rede, HTTPS e servidor."
                         else -> "Descoberta: " + result.getString("status")
                     }
+                if (discoveredModels.isEmpty()) failure(status, "Catálogo de modelos", result.optString("status"), secret)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: LoginFailure) {
-                status = "Conta autorizada; catálogo: " + e.code
-            } catch (_: Exception) {
-                status = "Falha ao consultar os modelos (MODELS_PROTOCOL)."
+                failure("Conta autorizada; catálogo: " + e.code, "Catálogo de modelos", e, secret)
+            } catch (e: Exception) {
+                failure("Falha ao consultar os modelos (MODELS_PROTOCOL).", "Catálogo de modelos", e, secret, false)
             } finally {
                 discovering = false
             }
@@ -356,6 +383,8 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val selectedEndpoint = endpoint.trim().trimEnd('/')
         val selectedModel = if (remoteAgent) "" else model.trim()
         val secret = credential() ?: return
+        clearDiagnostic()
+        activeSecret = secret
         starting = true
         messages = emptyList()
         status = if (remoteAgent) "Conectando ao Antigravity..." else "Inicializando KITT..."
@@ -400,7 +429,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                status = "Falha do runtime: " + e.javaClass.simpleName
+                failure("Falha do runtime: " + e.javaClass.simpleName, "Inicialização do transporte", e, secret)
             } finally {
                 val active = bridge
                 if (active != null) {
@@ -410,6 +439,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 bridge = null
+                activeSecret = ""
                 session = null
                 connected = false
                 busy = false
@@ -452,7 +482,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             "mobile/error" -> {
-                status = "Erro KITT (" + params.optString("phase", "runtime") + "): " + params.optString("message")
+                val phase = params.optString("phase", "runtime")
+                val message = params.optString("message")
+                failure("Erro KITT ($phase): $message", phase, params.optString("details", message))
                 return
             }
             "session/update" -> {
@@ -493,14 +525,15 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             if (error != null) {
-                status = "Erro KITT (sessão ACP): " + error.optInt("code")
+                failure("Erro KITT (sessão ACP): " + error.optInt("code"), "Sessão ACP",
+                    "JSON-RPC ${error.optInt("code")}: ${error.optString("message")}")
                 bridge?.stop()
                 return
             }
             session = if (loading) prefs.getString("session", null) else result.optString("sessionId")
             loading = false
             if (session.isNullOrBlank()) {
-                status = "Sessão inválida."
+                failure("Sessão inválida.", "Sessão ACP", "O agente não retornou um identificador de sessão válido.")
                 bridge?.stop()
                 return
             }
@@ -512,12 +545,17 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         } else if (id == activePromptId) {
             busy = false
             activePromptId = null
-            if (error != null) add("status", "Erro: " + error.optString("message"))
+            if (error != null) {
+                failure("Erro na resposta do agente: " + error.optInt("code"), "Prompt ACP",
+                    "JSON-RPC ${error.optInt("code")}: ${error.optString("message")}")
+                add("status", status)
+            }
             else if (result.optString("stopReason") != "end_turn")
                 add("status", "Turno: " + result.optString("stopReason"))
-            status = readyStatus()
+            if (error == null) status = readyStatus()
         } else if (error != null) {
-            status = "Erro de protocolo ACP: " + error.optInt("code")
+            failure("Erro de protocolo ACP: " + error.optInt("code"), "Protocolo ACP",
+                "JSON-RPC ${error.optInt("code")}: ${error.optString("message")}")
             bridge?.stop()
         }
     }
@@ -537,7 +575,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 activePromptId = null
                 busy = false
-                status = "Falha ao enviar."
+                failure("Falha ao enviar.", "Envio ACP", e)
             }
         }
     }
@@ -546,7 +584,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val id = session ?: return
         viewModelScope.launch {
             runCatching { request(null, "session/cancel", JSONObject().put("sessionId", id)) }
-                .onFailure { status = "Falha ao cancelar." }
+                .onFailure { failure("Falha ao cancelar.", "Cancelamento ACP", it) }
         }
     }
 

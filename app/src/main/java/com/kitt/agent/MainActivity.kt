@@ -15,6 +15,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import android.content.ClipboardManager
+import android.content.ClipData
+import android.widget.Toast
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -59,6 +63,23 @@ private fun AgentScreen(agent: AgentViewModel) {
     var input by remember { mutableStateOf("") }
     val list = rememberLazyListState()
     val messages = agent.messages
+    var showDiagnostic by remember { mutableStateOf(false) }
+    var showModelPicker by remember { mutableStateOf(false) }
+    fun copyReport(report: String) {
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        clipboard?.setPrimaryClip(ClipData.newPlainText("KITT diagnóstico", report))
+        Toast.makeText(context, "Diagnóstico copiado", Toast.LENGTH_SHORT).show()
+    }
+    if (showDiagnostic) agent.diagnostic?.let { report ->
+        AlertDialog(onDismissRequest = { showDiagnostic = false }, title = { Text("Detalhes do erro") },
+            text = { SelectionContainer {
+                Text(report, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                    modifier = Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()))
+            } }, confirmButton = { TextButton(onClick = { copyReport(report) }) { Text("Copiar tudo") } },
+            dismissButton = { TextButton(onClick = { showDiagnostic = false }) { Text("Fechar") } })
+    }
+    if (showModelPicker) ModelPicker(agent.discoveredModels, agent.modelNames, agent.model,
+        onSelect = { agent.model = it; showModelPicker = false }, onDismiss = { showModelPicker = false })
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { agent.importFiles(it) }
     agent.preview?.let { (name, contents) ->
         AlertDialog(onDismissRequest = agent::closePreview, title = { Text(name) },
@@ -83,6 +104,12 @@ private fun AgentScreen(agent: AgentViewModel) {
                 if (!agent.remoteAgent) TextButton(onClick = agent::newSession, enabled = !agent.busy) { Text("Novo") }
                 TextButton(onClick = agent::disconnect) { Text("Sair") }
             } else if (agent.starting) TextButton(onClick = agent::disconnect) { Text("Cancelar") }
+        }
+        agent.diagnostic?.let { report ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { showDiagnostic = true }) { Text("Detalhes do erro") }
+                TextButton(onClick = { copyReport(report) }) { Text("Copiar erro") }
+            }
         }
         HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Color(0xFF414952))
         if (!agent.connected && !agent.starting) {
@@ -150,26 +177,20 @@ private fun AgentScreen(agent: AgentViewModel) {
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 Text(if (agent.discovering) "Consultando..." else "Buscar modelos")
             }
-            var modelMenu by remember { mutableStateOf(false) }
-            if (agent.discoveredModels.isNotEmpty()) {
-                Box(Modifier.fillMaxWidth()) {
-                    TextButton(onClick = { modelMenu = true }) { Text("Selecionar modelo encontrado") }
-                    DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
-                        agent.discoveredModels.forEach { id ->
-                            DropdownMenuItem(text = { Text(agent.modelNames[id] ?: id) }, onClick = {
-                                agent.model = id
-                                modelMenu = false
-                            })
-                        }
-                    }
-                }
+            OutlinedButton(onClick = { showModelPicker = true },
+                enabled = agent.discoveredModels.isNotEmpty() && !agent.discovering && !agent.signingIn,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text(if (agent.model.isNotBlank()) agent.modelNames[agent.model] ?: agent.model
+                    else "Selecionar modelo", modifier = Modifier.weight(1f))
+                Text("▾")
             }
-            OutlinedTextField(agent.model, { agent.model = it }, label = { Text("Modelo") },
-                singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            if (agent.discoveredModels.isEmpty()) {
+                Text("Busque os modelos disponíveis para selecionar.", color = Muted, fontSize = 12.sp)
+            }
             }
             Text("Credenciais de acesso ficam somente nesta sessão. O endpoint receberá os prompts do agente.",
                 color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 12.dp))
-            Button(agent::connect, enabled = agent.provider != null && (agent.remoteAgent || agent.model.isNotBlank()) && !agent.importing &&
+            Button(agent::connect, enabled = agent.provider != null && (agent.remoteAgent || agent.model in agent.discoveredModels) && !agent.importing &&
                 !agent.discovering && !agent.signingIn && agent.hasCredential, modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(6.dp)) { Text(if (agent.remoteAgent) "Conectar agente Antigravity" else "Conectar") }
             Spacer(Modifier.height(12.dp))
@@ -227,4 +248,37 @@ private fun AgentScreen(agent: AgentViewModel) {
             }
         }
     }
+}
+
+@Composable
+private fun ModelPicker(models: List<String>, names: Map<String, String>, selected: String,
+                        onSelect: (String) -> Unit, onDismiss: () -> Unit) {
+    var search by remember { mutableStateOf("") }
+    val filtered = remember(models, names, search) {
+        val query = search.trim()
+        models.filter { id -> id.contains(query, ignoreCase = true) ||
+            (names[id] ?: id).contains(query, ignoreCase = true) }
+    }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Selecionar modelo") },
+        text = {
+            Column {
+                OutlinedTextField(search, { search = it }, singleLine = true,
+                    label = { Text("Pesquisar nome ou ID") }, modifier = Modifier.fillMaxWidth())
+                Text("${filtered.size} de ${models.size} modelos", color = Muted,
+                    fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+                LazyColumn(Modifier.heightIn(max = 320.dp).fillMaxWidth()) {
+                    if (filtered.isEmpty()) item { Text("Nenhum modelo encontrado.") }
+                    items(filtered, key = { it }) { id ->
+                        TextButton(onClick = { onSelect(id) }, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text(names[id] ?: id)
+                                if (names[id] != null && names[id] != id)
+                                    Text(id, color = Muted, fontSize = 11.sp)
+                            }
+                            if (id == selected) Text("✓")
+                        }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } })
 }
