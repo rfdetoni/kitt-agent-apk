@@ -1,0 +1,118 @@
+package com.kitt.agent
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+private val Background = Color(0xFF191D22)
+private val Surface = Color(0xFF2A3037)
+private val Foreground = Color(0xFFD7DCE2)
+private val Muted = Color(0xFFA1AAB4)
+private val Accent = Color(0xFFA7B1CC)
+
+class MainActivity : ComponentActivity() {
+    private val agent: AgentViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(
+                primary = Accent, onPrimary = Background,
+                background = Background, onBackground = Foreground,
+                surface = Surface, onSurface = Foreground,
+                onSurfaceVariant = Muted, outline = Color(0xFF414952)
+            )) {
+                AgentScreen(agent)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AgentScreen(agent: AgentViewModel) {
+    var input by remember { mutableStateOf("") }
+    val list = rememberLazyListState()
+    val messages = agent.messages
+    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
+        if (messages.isNotEmpty() && (!list.canScrollForward || agent.busy))
+            list.scrollToItem(messages.lastIndex)
+    }
+    Column(Modifier.fillMaxSize().background(Background).systemBarsPadding().imePadding().padding(16.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("KITT", color = Foreground, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
+                Text(agent.status, color = Muted, fontSize = 12.sp)
+            }
+            if (agent.connected) {
+                TextButton(onClick = agent::newSession, enabled = !agent.busy) { Text("Novo") }
+                TextButton(onClick = agent::disconnect) { Text("Sair") }
+            } else if (agent.starting) TextButton(onClick = agent::disconnect) { Text("Cancelar") }
+        }
+        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Color(0xFF414952))
+        if (!agent.connected && !agent.starting) {
+            Text("Provedor de modelo", fontSize = 20.sp, fontWeight = FontWeight.Medium)
+            Text("Runtime local · API OpenAI-compatible via HTTPS", color = Muted, fontSize = 13.sp)
+            Spacer(Modifier.height(16.dp))
+            OutlinedTextField(agent.endpoint, { agent.endpoint = it }, label = { Text("Endpoint HTTPS") },
+                singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(agent.model, { agent.model = it }, label = { Text("Modelo") },
+                singleLine = true, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            OutlinedTextField(agent.key, { agent.key = it }, label = { Text("Chave API (opcional)") },
+                visualTransformation = PasswordVisualTransformation(), singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+            Text("A chave fica somente na sessão. O endpoint receberá os prompts do agente.",
+                color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 12.dp))
+            Button(agent::connect, enabled = agent.model.isNotBlank(), modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(6.dp)) { Text("Conectar") }
+            Spacer(Modifier.height(12.dp))
+            Text("Perfil inicial de leitura: sem execução autônoma, sem acesso amplo aos arquivos do aparelho.",
+                color = Muted, fontSize = 12.sp)
+        } else if (agent.starting) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list,
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (messages.isEmpty()) item {
+                    Text("Como posso ajudar?", fontSize = 20.sp, color = Foreground)
+                    Text("O agente está conectado. Envie uma tarefa.", color = Muted)
+                }
+                itemsIndexed(messages) { _, message ->
+                    Column(Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(5.dp)).padding(12.dp)) {
+                        Text(message.role, color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        Spacer(Modifier.height(5.dp))
+                        SelectionContainer { Text(message.text, color = Foreground, fontSize = 15.sp) }
+                    }
+                }
+            }
+            if (agent.busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.Bottom) {
+                OutlinedTextField(input, { input = it }, modifier = Modifier.weight(1f),
+                    placeholder = { Text("Digite uma tarefa") }, maxLines = 5)
+                Spacer(Modifier.width(8.dp))
+                if (agent.busy) OutlinedButton(agent::cancel) { Text("Parar") }
+                else Button(onClick = { agent.send(input); input = "" },
+                    enabled = input.isNotBlank() && input.toByteArray().size <= 65536,
+                    shape = RoundedCornerShape(6.dp)) { Text("Enviar") }
+            }
+        }
+    }
+}
