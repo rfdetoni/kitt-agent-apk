@@ -14,3 +14,6 @@ Enter a user-authorized HTTPS OpenAI-compatible API base URL, model identifier, 
 
 ## Acceptance status
 Source implementation; build and Android execution must be verified separately. Check startup and model streaming, reconnect after rotation, session recovery, cancellation, refusal, key lifecycle, and unsupported process isolation on a real Android device. Native Git, SAF project import/export, scoped write approvals, remote execution, standalone native memory daemon, Keystore persistence and advanced editor/review UI are not implemented. Do not use with sensitive projects until the runtime security and platform checks are complete.
+
+## Workspace files (read-only)
+Before connecting, select documents via Android's system document picker. Only explicit UTF-8 source/text files are copied into the app-owned workspace under `imports/` (64 files, 256 KiB each, no overwrite). Preview and remove the private copies without touching the original documents. Do not import secrets; files may become model context. This is a flat import workspace, not full Git checkout or directory synchronization.

@@ -1,6 +1,7 @@
 package com.kitt.agent
 
 import android.app.Application
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -23,6 +24,7 @@ data class ChatMessage(val role: String, val text: String)
 
 class AgentViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("agent", 0)
+    private val workspaceFiles = WorkspaceFiles(File(app.filesDir, "agent/workspace"))
     var endpoint by mutableStateOf(prefs.getString("endpoint", "https://api.openai.com/v1").orEmpty())
     var model by mutableStateOf(prefs.getString("model", "").orEmpty())
     var key by mutableStateOf("")
@@ -43,9 +45,88 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     private var promptId = 10
     private var activePromptId: Int? = null
     private var loading = false
+    var imports by mutableStateOf(listOf<ImportedFile>())
+        private set
+    var importing by mutableStateOf(false)
+        private set
+    var importStatus by mutableStateOf("")
+        private set
+    var preview by mutableStateOf<Pair<String, String>?>(null)
+        private set
+
+    init {
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { workspaceFiles.list() } }
+                .onSuccess { imports = it }
+                .onFailure { importStatus = "Workspace indisponível." }
+        }
+    }
+
+    fun importFiles(uris: List<Uri>) {
+        if (starting || connected || importing || uris.isEmpty()) return
+        importing = true
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    var accepted = 0
+                    val failures = mutableListOf<String>()
+                    for (uri in uris.take(WorkspaceFiles.MAX_FILES)) {
+                        try {
+                            workspaceFiles.import(getApplication<Application>().contentResolver, uri)
+                            accepted++
+                        } catch (e: Exception) {
+                            // Do not show provider URIs or paths from exception messages.
+                            failures.add(if (e is IllegalArgumentException) e.message.orEmpty() else "Não foi possível importar um documento.")
+                        }
+                    }
+                    Triple(accepted, failures, workspaceFiles.list())
+                }
+                imports = result.third
+                importStatus = "${result.first} arquivo(s) importado(s)." +
+                    if (result.second.isNotEmpty()) " ${result.second.size} recusado(s): ${result.second.first()}" else ""
+                if (uris.size > WorkspaceFiles.MAX_FILES) importStatus += " Seleção limitada a 64 arquivos."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                importStatus = "Falha ao acessar o workspace."
+            } finally {
+                importing = false
+            }
+        }
+    }
+
+    fun previewFile(name: String) {
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { workspaceFiles.preview(name) } }
+                .onSuccess { preview = name to it }
+                .onFailure { importStatus = "Não foi possível visualizar a cópia." }
+        }
+    }
+
+    fun closePreview() { preview = null }
+
+    fun removeImport(name: String) {
+        if (starting || connected || importing) return
+        importing = true
+        viewModelScope.launch {
+            try {
+                imports = withContext(Dispatchers.IO) {
+                    workspaceFiles.remove(name)
+                    workspaceFiles.list()
+                }
+                importStatus = "Cópia removida. O original não foi alterado."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                importStatus = "Não foi possível remover a cópia."
+            } finally {
+                importing = false
+            }
+        }
+    }
 
     fun connect() {
-        if (starting || bridge != null || model.isBlank()) return
+        if (starting || bridge != null || importing || model.isBlank()) return
         val uri = runCatching { java.net.URI(endpoint.trim()) }.getOrNull()
         if (uri?.scheme != "https" || uri.host.isNullOrBlank() ||
             uri.userInfo != null || uri.query != null || uri.fragment != null) {
