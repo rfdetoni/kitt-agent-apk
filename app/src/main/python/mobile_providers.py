@@ -48,7 +48,7 @@ def resolve_provider(provider, endpoint, secret):
     if provider == CHATGPT:
         if endpoint != "https://api.openai.com" or not secret.strip():
             raise ValueError("Official ChatGPT account authentication required")
-        return "openai", "openai-responses", endpoint
+        return "openai", "openai-chatgpt-plan", endpoint
     if provider in DIRECT:
         official = catalog[provider].base_url.rstrip("/")
         if endpoint != official:

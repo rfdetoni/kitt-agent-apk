@@ -77,7 +77,7 @@ private fun AgentScreen(agent: AgentViewModel) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("KITT", color = Foreground, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
-                Text(agent.status, color = Muted, fontSize = 12.sp)
+                SelectionContainer { Text(agent.status, color = Muted, fontSize = 12.sp) }
             }
             if (agent.connected) {
                 TextButton(onClick = agent::newSession, enabled = !agent.busy) { Text("Novo") }
@@ -130,6 +130,7 @@ private fun AgentScreen(agent: AgentViewModel) {
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     Text(if (agent.accountReady) "Reautorizar conta ChatGPT" else "Continue with ChatGPT")
                 }
+                if (agent.accountReady) Text("Conta ChatGPT autorizada", color = Accent, fontSize = 13.sp)
                 if (agent.signingIn) TextButton(onClick = agent::cancelLogin) { Text("Cancelar login") }
                 else TextButton(onClick = agent::forgetChatGptAccount, enabled = !agent.discovering) {
                     Text("Trocar conta")
@@ -153,7 +154,7 @@ private fun AgentScreen(agent: AgentViewModel) {
                     TextButton(onClick = { modelMenu = true }) { Text("Selecionar modelo encontrado") }
                     DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
                         agent.discoveredModels.forEach { id ->
-                            DropdownMenuItem(text = { Text(id) }, onClick = {
+                            DropdownMenuItem(text = { Text(agent.modelNames[id] ?: id) }, onClick = {
                                 agent.model = id
                                 modelMenu = false
                             })

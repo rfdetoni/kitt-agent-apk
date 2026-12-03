@@ -28,3 +28,6 @@ Select ChatGPT — entrar com a conta, launch the system browser, approve access
 
 ### 0.3.1 sign-in diagnostics
 The loopback callback only receives the pending authorization; Android's native HTTPS stack exchanges the code and retrieves official JWKS, without redirects or weakened certificate validation. A failed exchange retains the pending client registration but does not authorize the account. The UI displays bounded stage-specific error codes (token HTTP/TLS/network, JWKS, signature/claims or missing plan permission). No credentials are logged. JVM tests use synthetic signed identities; real-account validation is still required.
+
+### 0.3.2: ChatGPT plan transport
+Account-specific model discovery uses Android HTTPS and shows the exact HTTP stage/error code without raw response contents. The KITT adapter uses an explicit `openai-chatgpt-plan` protocol (no unsupported output cap or temperature, developer instead of system messages, completion event required). Only official OpenAI origins accept plan credentials. The UI distinguishes identity authorization from model catalog admission and requires an authorized model. Authentication, catalog and real inference on a device still require verification.

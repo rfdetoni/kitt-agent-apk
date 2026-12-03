@@ -97,6 +97,14 @@ class Bridge:
         os.chdir(workspace)
 
         self.phase = "importando runtime"
+        # CPython on Android may have no usable system CA file. Prefer the
+        # packaged certifi trust bundle when present, never disable verification.
+        try:
+            import certifi
+        except ImportError:
+            pass
+        else:
+            os.environ.setdefault("SSL_CERT_FILE", certifi.where())
         from kitt.acp.server import ACPServer
         from kitt.core.autonomy_store import AutonomyStore
         from kitt.core.runtime import KittRuntime
@@ -110,7 +118,7 @@ class Bridge:
         ProviderEndpointTrustStore().trust(provider, endpoint)
         profile = {
             "backend": provider, "protocol": protocol,
-            "base_url": endpoint, "model": model, "supports_tools": protocol != "openai-responses",
+            "base_url": endpoint, "model": model, "supports_tools": protocol !in ("openai-responses", "openai-chatgpt-plan"),
             "context_window": 8192, "max_output_tokens": 1200,
         }
         if secret:

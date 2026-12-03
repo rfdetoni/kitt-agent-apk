@@ -32,6 +32,8 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         private set
     val provider: ProviderOption? get() = providers.firstOrNull { it.id == providerId }
     var endpoint by mutableStateOf(prefs.getString("endpoint", "").orEmpty())
+    var modelNames by mutableStateOf(mapOf<String, String>())
+        private set
     var discoveredModels by mutableStateOf(listOf<String>())
         private set
     var discovering by mutableStateOf(false)
@@ -300,13 +302,17 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         discoveredModels = emptyList()
         viewModelScope.launch {
             try {
-                val raw = withContext(Dispatchers.IO) {
-                    python().getModule("mobile_providers").callAttr(
+                val result = withContext(Dispatchers.IO) {
+                    if (selected.id == "chatgpt-account") ChatGptHttp.models(secret)
+                    else JSONObject(python().getModule("mobile_providers").callAttr(
                         "discover", selected.id, target, secret
-                    ).toString()
+                    ).toString())
                 }
-                val result = JSONObject(raw)
                 val models = result.getJSONArray("models")
+                modelNames = (0 until models.length()).associate { i ->
+                    val item = models.getJSONObject(i)
+                    item.getString("id") to item.optString("name", item.getString("id"))
+                }
                 discoveredModels = (0 until models.length()).map { models.getJSONObject(it).getString("id") }
                     .distinct()
                 if (model !in discoveredModels && discoveredModels.isNotEmpty()) model = discoveredModels.first()
@@ -320,8 +326,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (e: LoginFailure) {
+                status = "Conta autorizada; catálogo: " + e.code
             } catch (_: Exception) {
-                status = "Não foi possível consultar os modelos."
+                status = "Falha ao consultar os modelos (MODELS_PROTOCOL)."
             } finally {
                 discovering = false
             }
@@ -333,6 +341,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         if (starting || bridge != null || importing || discovering || signingIn) return
         if (!hasCredential) { status = "Autentique-se ou informe a chave do provedor."; return }
         if (model.isBlank()) { status = "Busque os modelos ou informe um ID válido."; return }
+        if (selected.id == "chatgpt-account" && model !in discoveredModels) {
+            status = "Consulte os modelos autorizados da conta antes de conectar."; return
+        }
         val uri = runCatching { java.net.URI(endpoint.trim()) }.getOrNull()
         if (uri?.scheme != "https" || uri.host.isNullOrBlank() ||
             uri.userInfo != null || uri.query != null || uri.fragment != null) {
@@ -381,7 +392,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     if (!alive && batch.isEmpty()) break
                     delay(50)
                 }
-                if (connected || (starting && !status.startsWith("Erro"))) status = "Runtime encerrado."
+                if (connected || (starting && status == "Inicializando KITT...")) status = "Runtime encerrado."
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -474,7 +485,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
             if (error != null) {
-                status = "Não foi possível abrir sessão."
+                status = "Erro KITT (sessão ACP): " + error.optInt("code")
                 bridge?.callAttr("stop")
                 return
             }
@@ -498,7 +509,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 add("status", "Turno: " + result.optString("stopReason"))
             status = "KITT local • leitura"
         } else if (error != null) {
-            status = "Erro de protocolo: " + error.optString("message")
+            status = "Erro de protocolo ACP: " + error.optInt("code")
             bridge?.callAttr("stop")
         }
     }
