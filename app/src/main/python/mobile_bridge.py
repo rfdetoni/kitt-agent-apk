@@ -120,7 +120,7 @@ class Bridge:
         ProviderEndpointTrustStore().trust(provider, endpoint)
         profile = {
             "backend": provider, "protocol": protocol,
-            "base_url": endpoint, "model": model, "supports_tools": protocol not in ("openai-responses", "openai-chatgpt-plan"),
+            "base_url": endpoint, "model": model, "supports_tools": True,
             "context_window": 8192, "max_output_tokens": 1200,
         }
         if secret:
@@ -134,8 +134,9 @@ class Bridge:
         }
         (workspace / ".kitt-router.json").write_text(json.dumps(route), encoding="utf-8")
         self.phase = "configurando segurança e histórico"
-        AutonomyStore(str(workspace)).set_preset("read_only")
+        AutonomyStore(str(workspace)).set_preset("supervised")
         config = RuntimeConfig(
+            workspace_file_tools_only=True, architect_enabled=False,
             daemon_enabled=False, daemon_auto_start=False,
             scheduler_enabled=False, wake_scheduler_enabled=False,
             executable_skills_enabled=False, retained_agents_enabled=False,

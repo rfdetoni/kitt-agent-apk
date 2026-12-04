@@ -22,6 +22,10 @@ internal class WorkspaceFiles(private val root: File) {
             "properties", "csv", "pas", "dfm"
         )
 
+        internal fun validWorkspacePath(path: String): Boolean =
+            path.length in 1..1024 && !path.contains('\\') && !path.contains(':') &&
+                path.split('/').all { it.isNotEmpty() && !it.startsWith(".") && '\u0000' !in it }
+
         internal fun checkedName(raw: String): String {
             require(raw.length in 1..120 && !raw.startsWith(".") &&
                 raw.matches(Regex("[A-Za-z0-9][A-Za-z0-9._ -]*")) && !raw.contains("..")) {
@@ -94,6 +98,15 @@ internal class WorkspaceFiles(private val root: File) {
 
     fun remove(name: String) {
         check(checkedFile(name).delete()) { "Não foi possível remover a cópia." }
+    }
+
+    fun readWorkspaceFile(path: String): ByteArray {
+        require(validWorkspacePath(path)) { "Caminho inválido." }
+        val base = root.canonicalFile
+        val file = base.resolve(path)
+        require(file.isFile && file.canonicalFile == file.absoluteFile &&
+            file.canonicalFile.toPath().startsWith(base.toPath())) { "Arquivo inválido." }
+        return file.inputStream().use(::readText)
     }
 
     private fun checkedFile(name: String): File {

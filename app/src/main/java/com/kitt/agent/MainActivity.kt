@@ -81,6 +81,23 @@ private fun AgentScreen(agent: AgentViewModel) {
     if (showModelPicker) ModelPicker(agent.discoveredModels, agent.modelNames, agent.model,
         onSelect = { agent.model = it; showModelPicker = false }, onDismiss = { showModelPicker = false })
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { agent.importFiles(it) }
+    val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { agent.finishExport(it) }
+    agent.pendingFileApproval?.let { approval ->
+        AlertDialog(onDismissRequest = { agent.decideFileApproval(false) },
+            title = { Text("Autorizar gravação?") },
+            text = {
+                Column {
+                    Text(approval.path, fontWeight = FontWeight.Medium)
+                    Text("O agente gravará exatamente este conteúdo no workspace privado. Um arquivo existente poderá ser substituído.", color = Muted, fontSize = 12.sp)
+                    SelectionContainer {
+                        Text(approval.content, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
+                            modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { agent.decideFileApproval(true) }) { Text("Autorizar uma vez") } },
+            dismissButton = { TextButton(onClick = { agent.decideFileApproval(false) }) { Text("Recusar") } })
+    }
     agent.preview?.let { (name, contents) ->
         AlertDialog(onDismissRequest = agent::closePreview, title = { Text(name) },
             text = {
@@ -88,7 +105,13 @@ private fun AgentScreen(agent: AgentViewModel) {
                     Text(contents, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
                         modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()))
                 }
-            }, confirmButton = { TextButton(onClick = agent::closePreview) { Text("Fechar") } })
+            }, confirmButton = {
+                if (agent.verifiedFiles.any { it.path == name }) {
+                    TextButton(onClick = {
+                        if (agent.prepareExport(name)) exportPicker.launch(name.substringAfterLast('/'))
+                    }) { Text("Salvar cópia") }
+                } else TextButton(onClick = { copyReport(contents) }) { Text("Copiar") }
+            }, dismissButton = { TextButton(onClick = agent::closePreview) { Text("Fechar") } })
     }
     LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
         if (messages.isNotEmpty() && (!list.canScrollForward || agent.busy))
@@ -194,7 +217,7 @@ private fun AgentScreen(agent: AgentViewModel) {
                 !agent.discovering && !agent.signingIn && agent.hasCredential, modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(6.dp)) { Text(if (agent.remoteAgent) "Conectar agente Antigravity" else "Conectar") }
             Spacer(Modifier.height(12.dp))
-            Text(if (agent.remoteAgent) "O agente opera no workspace do host segundo as regras do Antigravity. Solicitações de permissão são recusadas; permissões previamente autorizadas no host continuam válidas. Arquivos locais não são enviados." else "Perfil inicial de leitura: sem execução autônoma, sem acesso amplo aos arquivos do aparelho.",
+            Text(if (agent.remoteAgent) "O agente opera no workspace do host segundo as regras do Antigravity. Solicitações de permissão são recusadas; permissões previamente autorizadas no host continuam válidas. Arquivos locais não são enviados." else "Workspace privado: leitura e gravação mediante aprovação explícita; sem shell ou acesso amplo ao aparelho.",
                 color = Muted, fontSize = 12.sp)
             if (!agent.remoteAgent) {
             HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Color(0xFF414952))
@@ -235,6 +258,23 @@ private fun AgentScreen(agent: AgentViewModel) {
                         SelectionContainer { Text(message.text, color = Foreground, fontSize = 15.sp) }
                     }
                 }
+            }
+            if (!agent.remoteAgent && agent.verifiedFiles.isNotEmpty()) {
+                var showFiles by remember { mutableStateOf(false) }
+                TextButton(onClick = { showFiles = true }) {
+                    Text("Arquivos verificados (${agent.verifiedFiles.size})")
+                }
+                if (showFiles) AlertDialog(onDismissRequest = { showFiles = false },
+                    title = { Text("Arquivos gravados") },
+                    text = {
+                        LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                            items(agent.verifiedFiles, key = { it.path }) { file ->
+                                TextButton(onClick = { showFiles = false; agent.previewVerifiedFile(file.path) }) {
+                                    Text(file.path + " · " + file.bytes + " bytes")
+                                }
+                            }
+                        }
+                    }, confirmButton = { TextButton(onClick = { showFiles = false }) { Text("Fechar") } })
             }
             if (agent.busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.Bottom) {

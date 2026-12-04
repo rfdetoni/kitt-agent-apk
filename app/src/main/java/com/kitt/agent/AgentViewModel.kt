@@ -21,6 +21,8 @@ import org.json.JSONObject
 import java.io.File
 
 data class ChatMessage(val role: String, val text: String)
+data class FileApproval(val id: String, val path: String, val content: String)
+data class VerifiedFile(val path: String, val bytes: Long)
 data class ProviderOption(val id: String, val name: String, val endpoint: String, val editable: Boolean, val requiresKey: Boolean)
 
 class AgentViewModel(app: Application) : AndroidViewModel(app) {
@@ -56,6 +58,11 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     var diagnostic by mutableStateOf<String?>(null)
         private set
     private var activeSecret = ""
+    var pendingFileApproval by mutableStateOf<FileApproval?>(null)
+        private set
+    var verifiedFiles by mutableStateOf(listOf<VerifiedFile>())
+        private set
+    private var exportBytes: ByteArray? = null
 
     fun clearDiagnostic() { diagnostic = null }
 
@@ -77,7 +84,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var bridge: AgentTransport? = null
     val remoteAgent: Boolean get() = providerId == "antigravity-acp"
-    private fun readyStatus() = if (remoteAgent) "Antigravity ACP • remoto" else "KITT local • leitura"
+    private fun readyStatus() = if (remoteAgent) "Antigravity ACP • remoto" else "KITT local • escrita supervisionada"
     private var reader: Job? = null
     private var session: String? = null
     private var cwd = ""
@@ -172,6 +179,65 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closePreview() { preview = null }
+
+    fun previewVerifiedFile(path: String) {
+        if (verifiedFiles.none { it.path == path }) return
+        viewModelScope.launch {
+            try {
+                preview = path to withContext(Dispatchers.IO) {
+                    workspaceFiles.readWorkspaceFile(path).toString(Charsets.UTF_8)
+                }
+            } catch (e: Exception) {
+                failure("Não foi possível abrir o arquivo.", "Workspace", e)
+            }
+        }
+    }
+
+    fun prepareExport(path: String): Boolean {
+        // Export the exact preview shown to the user, not a later version.
+        val shown = preview ?: return false
+        if (shown.first != path || verifiedFiles.none { it.path == path }) return false
+        exportBytes = shown.second.toByteArray(Charsets.UTF_8)
+        return true
+    }
+
+    fun finishExport(uri: Uri?) {
+        val bytes = exportBytes
+        exportBytes = null
+        if (uri == null || bytes == null || uri.scheme != "content") return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val resolver = getApplication<Application>().contentResolver
+                    resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                        ?: error("Destino indisponível.")
+                }
+                add("status", "Cópia do arquivo salva no destino escolhido.")
+            } catch (e: Exception) {
+                failure("Falha ao salvar cópia.", "Exportar arquivo", e)
+            }
+        }
+    }
+
+    private suspend fun permissionReply(id: Any, allow: Boolean) {
+        emit(JSONObject().put("jsonrpc", "2.0").put("id", id)
+            .put("result", JSONObject().put("outcome", JSONObject()
+                .put("outcome", "selected").put("optionId", if (allow) "allow-once" else "reject-once"))))
+    }
+
+    fun decideFileApproval(allow: Boolean) {
+        val pending = pendingFileApproval ?: return
+        pendingFileApproval = null
+        viewModelScope.launch {
+            try {
+                permissionReply(pending.id, allow)
+                add("status", if (allow) "Escrita autorizada: " + pending.path
+                    else "Escrita recusada: " + pending.path)
+            } catch (e: Exception) {
+                failure("Falha ao responder à aprovação.", "Aprovação ACP", e)
+            }
+        }
+    }
 
     fun removeImport(name: String) {
         if (starting || connected || importing) return
@@ -438,6 +504,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                         while (active.alive()) delay(100)
                     }
                 }
+                pendingFileApproval = null
                 bridge = null
                 activeSecret = ""
                 session = null
@@ -493,17 +560,40 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     "agent_message_chunk" -> add(if (remoteAgent) "Antigravity" else "KITT", update.optJSONObject("content")?.optString("text").orEmpty())
                     "user_message_chunk" -> if (loading) add("Você", update.optJSONObject("content")?.optString("text").orEmpty())
                     "tool_call" -> add("status", "Ferramenta: " + update.optString("title"))
-                    "tool_call_update" -> add("status", "Ferramenta: " + update.optString("status"))
+                    "tool_call_update" -> {
+                        val receipt = update.optJSONObject("rawOutput")?.optJSONObject("workspace_write")
+                        if (!remoteAgent && receipt?.optBoolean("verified") == true) {
+                            val path = receipt.optString("path")
+                            val bytes = receipt.optLong("bytes", -1L)
+                            if (path.isNotBlank() && bytes in 0L..WorkspaceFiles.MAX_BYTES.toLong()) {
+                                verifiedFiles = verifiedFiles.filterNot { it.path == path } + VerifiedFile(path, bytes)
+                                add("status", "Arquivo gravado e verificado: $path ($bytes bytes)")
+                            }
+                        } else {
+                            add("status", "Ferramenta: " + update.optString("status"))
+                        }
+                    }
                 }
                 return
             }
             "session/request_permission" -> {
-                // P0 deliberately does not grant mutations or shell execution.
-                add("status", "Ação bloqueada no perfil Android de leitura: " +
-                    (params.optJSONObject("toolCall")?.optString("title") ?: "ferramenta"))
-                emit(JSONObject().put("jsonrpc", "2.0").put("id", frame.get("id"))
-                    .put("result", JSONObject().put("outcome", JSONObject()
-                        .put("outcome", "selected").put("optionId", "reject-once"))))
+                val call = params.optJSONObject("toolCall")
+                val raw = call?.optJSONObject("rawInput")
+                val path = raw?.optString("path").orEmpty()
+                val content = raw?.opt("content")
+                val id = frame.opt("id")
+                if (!remoteAgent && id is String && id.startsWith("kitt_permission_") &&
+                    params.optString("sessionId") == session && busy && pendingFileApproval == null &&
+                    call?.optString("title") == "write_file" && call.optString("kind") == "edit" &&
+                    WorkspaceFiles.validWorkspacePath(path) && content is String &&
+                    content.toByteArray(Charsets.UTF_8).size <= WorkspaceFiles.MAX_BYTES &&
+                    '\u0000' !in content) {
+                    pendingFileApproval = FileApproval(id, path, content)
+                    status = "Aguardando aprovação de escrita"
+                } else if (id != null && id != JSONObject.NULL) {
+                    add("status", "Operação recusada pelo perfil de segurança.")
+                    permissionReply(id, false)
+                }
                 return
             }
         }
@@ -543,6 +633,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             key = ""
             status = readyStatus()
         } else if (id == activePromptId) {
+            pendingFileApproval = null
             busy = false
             activePromptId = null
             if (error != null) {
@@ -564,6 +655,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val id = session ?: return
         if (!connected || busy || text.isBlank() || text.toByteArray().size > 65536) return
         busy = true
+        clearDiagnostic()
         status = "Processando..."
         messages = messages + ChatMessage("Você", text)
         val requestId = ++promptId
@@ -581,6 +673,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancel() {
+        if (pendingFileApproval != null) {
+            decideFileApproval(false)
+            return
+        }
         val id = session ?: return
         viewModelScope.launch {
             runCatching { request(null, "session/cancel", JSONObject().put("sessionId", id)) }
