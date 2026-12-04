@@ -277,6 +277,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val subject = prefs.getString("chatgptSubject", null)
         viewModelScope.launch {
             try {
+                ChatGptLoginService.start(getApplication<Application>())
                 val attempt = withContext(Dispatchers.IO) {
                     python().getModule("mobile_chatgpt").callAttr("begin", host, clientId)
                 }
@@ -286,15 +287,18 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     val url = withContext(Dispatchers.IO) { attempt.callAttr("authorization_url").toString() }
                     try {
                         openBrowser(url)
-                        status = "Autorize a conta no navegador e retorne ao KITT."
+                        status = "Autorize no navegador e retorne ao KITT em até 10 minutos."
                     } catch (_: Exception) {
                         attempt.callAttr("cancel")
+                        throw LoginFailure("CALLBACK_BROWSER_UNAVAILABLE")
                     }
                 }
                 val callback = withContext(Dispatchers.IO) { JSONObject(attempt.callAttr("finish").toString()) }
                 if (loginCancelled) { status = "Login cancelado."; return@launch }
                 if (callback.has("error")) {
-                    failure("Login ChatGPT: " + callback.optString("error"), "OAuth callback", callback.optString("error"))
+                    val code = callback.optString("error")
+                    val summary = if (code == "CALLBACK_TIMEOUT") "O navegador não retornou ao KITT em 10 minutos. Inicie um novo login." else "Login ChatGPT: $code"
+                    failure(summary, "OAuth callback", code)
                     return@launch
                 }
                 // Keep the issued registration if code exchange fails. It is not an authenticated account.
@@ -328,7 +332,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 failure("Login ChatGPT: IDENTITY_OR_PROTOCOL_ERROR", "Validação OAuth", e, includeMessage = false)
             } finally {
+                loginAttempt?.callAttr("cancel")
                 loginAttempt = null
+                ChatGptLoginService.stop(getApplication<Application>())
                 signingIn = false
             }
             if (accountReady) discoverModels()

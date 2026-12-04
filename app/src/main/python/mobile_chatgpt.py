@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 AUTH = "https://auth.openai.com"
 RESOURCE = "https://api.openai.com/v1"
 SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+CALLBACK_TIMEOUT_SECONDS = 600
 
 
 class SignInError(RuntimeError):
@@ -34,6 +35,9 @@ class SignIn:
         self.verifier = secrets.token_urlsafe(48)
         self.cancelled = threading.Event()
         self.result = None
+        self.done = threading.Event()
+        self.ready = threading.Event()
+        self.listener_error = False
         owner = self
 
         class Callback(BaseHTTPRequestHandler):
@@ -91,6 +95,24 @@ class SignIn:
         if not client_id:
             params["agent_name_hint"] = "KITT Agent"
         self.url = AUTH + "/api/accounts/authorize?" + urllib.parse.urlencode(params)
+        # Serve immediately, independently of the coroutine waiting for the code.
+        self.worker = threading.Thread(target=self._listen, name="kitt-oauth-callback", daemon=True)
+        self.worker.start()
+        if not self.ready.wait(5):
+            self.cancel()
+            raise SignInError("CALLBACK_LISTENER_START_TIMEOUT")
+
+    def _listen(self):
+        try:
+            deadline = time.monotonic() + CALLBACK_TIMEOUT_SECONDS
+            self.ready.set()
+            while not self.cancelled.is_set() and self.result is None and time.monotonic() < deadline:
+                self.server.handle_request()
+        except Exception:
+            self.listener_error = True
+        finally:
+            self.server.server_close()
+            self.done.set()
 
     def authorization_url(self):
         return self.url
@@ -100,13 +122,13 @@ class SignIn:
 
     def finish(self):
         try:
-            deadline = time.monotonic() + 180
-            while not self.cancelled.is_set() and self.result is None and time.monotonic() < deadline:
-                self.server.handle_request()
+            self.done.wait(CALLBACK_TIMEOUT_SECONDS + 10)
             if self.cancelled.is_set():
                 raise SignInError("CANCELLED")
+            if self.listener_error:
+                raise SignInError("CALLBACK_LISTENER_FAILURE")
             if self.result is None:
-                raise SignInError("TIMEOUT")
+                raise SignInError("CALLBACK_TIMEOUT")
             callback = self.result
             if callback.get("error"):
                 code = callback["error"]
@@ -130,7 +152,7 @@ class SignIn:
         except Exception:
             return json.dumps({"error": "NETWORK_OR_PROTOCOL"})
         finally:
-            self.server.server_close()
+            self.cancel()
 
 
 def begin(host_id, client_id=""):
