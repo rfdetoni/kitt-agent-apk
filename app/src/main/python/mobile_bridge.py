@@ -151,8 +151,22 @@ class Bridge:
             self.phase = "iniciando runtime"
             await runtime.start()
             self.phase = "sessão ACP"
+            from kitt.security.workspace_file_surface import OPERATIONS
+            tool_help = {
+                "repo.list": ("Listar arquivos", "Liste os arquivos do workspace: "),
+                "repo.read": ("Ler arquivo", "Leia o arquivo do workspace: "),
+                "repo.write_file": ("Gravar arquivo com aprovação", "Crie ou edite no workspace o arquivo: "),
+            }
+            options = [{"command": "/tool:" + operation,
+                        "description": tool_help[operation][0],
+                        "insertion": tool_help[operation][1]} for operation in OPERATIONS]
+            for skill in runtime.skills.list_skills()[:100]:
+                if skill.trusted:
+                    options.append({"command": "/skill:" + skill.name,
+                                    "description": skill.description[:160],
+                                    "insertion": "/skill:" + skill.name + " "})
             self.events.put_nowait(json.dumps({"method": "mobile/ready", "params": {
-                "cwd": str(workspace)
+                "cwd": str(workspace), "slashOptions": options
             }}))
             await ACPServer(runtime).serve(self.input, Output(self.events))
         finally:

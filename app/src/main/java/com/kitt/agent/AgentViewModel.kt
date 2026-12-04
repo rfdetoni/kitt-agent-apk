@@ -23,11 +23,23 @@ import java.io.File
 data class ChatMessage(val role: String, val text: String)
 data class FileApproval(val id: String, val path: String, val content: String)
 data class VerifiedFile(val path: String, val bytes: Long)
+data class SlashOption(val command: String, val description: String, val insertion: String)
 data class ProviderOption(val id: String, val name: String, val endpoint: String, val editable: Boolean, val requiresKey: Boolean)
 
 class AgentViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("agent", 0)
-    private val workspaceFiles = WorkspaceFiles(File(app.filesDir, "agent/workspace"))
+    private val projectStore = ProjectStore(app)
+    var projects by mutableStateOf(projectStore.list())
+        private set
+    var activeProject by mutableStateOf(projectStore.current())
+        private set
+    var projectStatus by mutableStateOf("")
+        private set
+    val canChangeProject: Boolean get() = !connected && !starting && !importing && !signingIn && !discovering
+    private val workspaceFiles get() = WorkspaceFiles(projectStore.root(activeProject).resolve("workspace"))
+    private val sessionPrefKey get() = "session." + activeProject.id
+    var slashOptions by mutableStateOf(listOf<SlashOption>())
+        private set
     var providers by mutableStateOf(listOf<ProviderOption>())
         private set
     var providerId by mutableStateOf(prefs.getString("provider", "openai").orEmpty())
@@ -134,6 +146,73 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { withContext(Dispatchers.IO) { workspaceFiles.list() } }
                 .onSuccess { imports = it }
                 .onFailure { importStatus = "Workspace indisponível." }
+        }
+    }
+
+    private fun activateProject(project: Project) {
+        activeProject = project
+        projects = projectStore.list()
+        verifiedFiles = emptyList()
+        messages = emptyList()
+        preview = null
+        exportBytes = null
+        slashOptions = emptyList()
+        imports = emptyList()
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { workspaceFiles.list() } }
+                .onSuccess { imports = it }
+        }
+    }
+
+    fun chooseProject(project: Project) {
+        if (!canChangeProject) return
+        try {
+            projectStore.select(project)
+            activateProject(project)
+            projectStatus = "Projeto selecionado."
+        } catch (e: Exception) { failure("Falha ao selecionar projeto.", "Projetos", e) }
+    }
+
+    fun createProject(name: String) {
+        if (!canChangeProject) return
+        importing = true
+        viewModelScope.launch {
+            try {
+                activateProject(withContext(Dispatchers.IO) { projectStore.create(name) })
+                projectStatus = "Pasta privada criada."
+            } catch (e: Exception) { failure("Falha ao criar projeto.", "Projetos", e) }
+            finally { importing = false }
+        }
+    }
+
+    fun openProjectFolder(uri: Uri?) {
+        if (uri == null || !canChangeProject) return
+        importing = true
+        projectStatus = "Importando pasta selecionada..."
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { projectStore.importTree(uri) }
+                activateProject(result.project)
+                projectStatus = "Cópia local: ${result.files} arquivos importados, ${result.skipped} ignorados."
+            } catch (e: Exception) {
+                projectStatus = "Pasta não importada."
+                failure("Falha ao abrir pasta.", "Projetos", e)
+            } finally { importing = false }
+        }
+    }
+
+    fun publishPreview() {
+        val shown = preview ?: return
+        if (activeProject.tree == null || verifiedFiles.none { it.path == shown.first } || importing || busy) return
+        val project = activeProject
+        importing = true
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { projectStore.publishNew(project, shown.first, shown.second.toByteArray(Charsets.UTF_8)) }
+                add("status", "Arquivo publicado e verificado na pasta selecionada: " + shown.first)
+            } catch (e: Exception) {
+                failure("Não foi possível publicar na pasta original.", "Publicação SAF", e)
+            } finally { importing = false }
         }
     }
 
@@ -311,7 +390,11 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 if (loginCancelled) { status = "Login cancelado."; return@launch }
                 chatGptSession = verified
                 accountReady = true
-                if (clientId != verified.clientId) prefs.edit().remove("session").apply()
+                if (clientId != verified.clientId) {
+                    val editor = prefs.edit()
+                    prefs.all.keys.filter { it == "session" || it.startsWith("session.") }.forEach { editor.remove(it) }
+                    editor.apply()
+                }
                 prefs.edit().putString("chatgptClientId", verified.clientId)
                     .putString("chatgptSubject", verified.subject).remove("chatgptPendingClientId").apply()
                 status = "Conta autorizada. Consultando modelos..."
@@ -352,7 +435,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         accountReady = false
         discoveredModels = emptyList()
         model = ""
-        prefs.edit().remove("chatgptClientId").remove("chatgptSubject").remove("chatgptPendingClientId").remove("session").apply()
+        val editor = prefs.edit().remove("chatgptClientId").remove("chatgptSubject").remove("chatgptPendingClientId")
+        prefs.all.keys.filter { it == "session" || it.startsWith("session.") }.forEach { editor.remove(it) }
+        editor.apply()
         status = "Conta removida do aplicativo."
     }
 
@@ -468,7 +553,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                         val app = getApplication<Application>()
                         if (selected.id == "antigravity-acp") RemoteAcpTransport(selectedEndpoint, secret)
                         else PythonTransport(python().getModule("mobile_bridge").callAttr(
-                            "connect", File(app.filesDir, "agent").absolutePath,
+                            "connect", projectStore.root(activeProject).absolutePath,
                             selected.id, selectedEndpoint, selectedModel, secret
                         ))
                     }
@@ -476,11 +561,13 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     created
                 }
                 // Never replay conversation history to a different provider or origin.
-                if (prefs.getString("provider", "openai") != selected.id ||
-                    prefs.getString("endpoint", "") != selectedEndpoint) {
-                    prefs.edit().remove("session").apply()
+                if (prefs.getString("provider." + activeProject.id, "") != selected.id ||
+                    prefs.getString("endpoint." + activeProject.id, "") != selectedEndpoint) {
+                    prefs.edit().remove(sessionPrefKey).apply()
                 }
                 prefs.edit().putString("provider", selected.id).putString("endpoint", selectedEndpoint)
+                    .putString("provider." + activeProject.id, selected.id)
+                    .putString("endpoint." + activeProject.id, selectedEndpoint)
                     .putString("model", selectedModel).apply()
                 while (isActive) {
                     val batch = withContext(Dispatchers.IO) {
@@ -511,6 +598,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 pendingFileApproval = null
+                slashOptions = emptyList()
                 bridge = null
                 activeSecret = ""
                 session = null
@@ -547,6 +635,11 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         when (frame.optString("method")) {
             "mobile/ready" -> {
                 cwd = params.getString("cwd")
+                val options = params.optJSONArray("slashOptions") ?: JSONArray()
+                slashOptions = (0 until options.length()).mapNotNull { i ->
+                    val entry = options.optJSONObject(i) ?: return@mapNotNull null
+                    SlashOption(entry.optString("command"), entry.optString("description"), entry.optString("insertion"))
+                }.filter { it.command.startsWith("/") && it.insertion.isNotBlank() }
                 request(1, "initialize", JSONObject().put("protocolVersion", 1))
                 return
             }
@@ -607,7 +700,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val error = frame.optJSONObject("error")
         val result = frame.optJSONObject("result") ?: JSONObject()
         if (id == 1 && error == null) {
-            val saved = if (remoteAgent) null else prefs.getString("session", null)
+            val saved = if (remoteAgent) null else prefs.getString(sessionPrefKey, null)
             loading = saved != null
             val body = JSONObject().put("cwd", cwd).put("mcpServers", JSONArray())
             if (saved != null) body.put("sessionId", saved)
@@ -616,7 +709,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             if (error != null && loading) {
                 loading = false
                 messages = emptyList()
-                prefs.edit().remove("session").apply()
+                prefs.edit().remove(sessionPrefKey).apply()
                 request(2, "session/new", JSONObject().put("cwd", cwd).put("mcpServers", JSONArray()))
                 return
             }
@@ -626,14 +719,14 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 bridge?.stop()
                 return
             }
-            session = if (loading) prefs.getString("session", null) else result.optString("sessionId")
+            session = if (loading) prefs.getString(sessionPrefKey, null) else result.optString("sessionId")
             loading = false
             if (session.isNullOrBlank()) {
                 failure("Sessão inválida.", "Sessão ACP", "O agente não retornou um identificador de sessão válido.")
                 bridge?.stop()
                 return
             }
-            if (!remoteAgent) prefs.edit().putString("session", session).apply()
+            if (!remoteAgent) prefs.edit().putString(sessionPrefKey, session).apply()
             connected = true
             starting = false
             key = ""
@@ -659,7 +752,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     fun send(text: String) {
         val id = session ?: return
-        if (!connected || busy || text.isBlank() || text.toByteArray().size > 65536) return
+        if (!connected || busy || importing || text.isBlank() || text.toByteArray().size > 65536) return
         busy = true
         clearDiagnostic()
         status = "Processando..."
@@ -704,7 +797,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             connected = false
             starting = true
             messages = emptyList()
-            prefs.edit().remove("session").apply()
+            prefs.edit().remove(sessionPrefKey).apply()
             request(2, "session/new", JSONObject().put("cwd", cwd).put("mcpServers", JSONArray()))
         }
     }

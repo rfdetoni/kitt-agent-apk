@@ -29,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,6 +52,17 @@ class MainActivity : ComponentActivity() {
                 background = Background, onBackground = Foreground,
                 surface = Surface, onSurface = Foreground,
                 onSurfaceVariant = Muted, outline = Color(0xFF414952)
+            ), shapes = Shapes(
+                extraSmall = RoundedCornerShape(6.dp),
+                small = RoundedCornerShape(8.dp),
+                medium = RoundedCornerShape(12.dp),
+                large = RoundedCornerShape(14.dp),
+                extraLarge = RoundedCornerShape(18.dp)
+            ), typography = Typography(
+                bodyLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
+                bodyMedium = TextStyle(fontSize = 13.sp, lineHeight = 18.sp),
+                bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp),
+                labelLarge = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium)
             )) {
                 AgentScreen(agent)
             }
@@ -65,6 +78,10 @@ private fun AgentScreen(agent: AgentViewModel) {
     val messages = agent.messages
     var showDiagnostic by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
+    var showProjects by remember { mutableStateOf(false) }
+    var createProject by remember { mutableStateOf(false) }
+    var projectName by remember { mutableStateOf("") }
+    var publishConfirm by remember { mutableStateOf(false) }
     fun copyReport(report: String) {
         val clipboard = context.getSystemService(ClipboardManager::class.java)
         clipboard?.setPrimaryClip(ClipData.newPlainText("KITT diagnóstico", report))
@@ -80,6 +97,40 @@ private fun AgentScreen(agent: AgentViewModel) {
     }
     if (showModelPicker) ModelPicker(agent.discoveredModels, agent.modelNames, agent.model,
         onSelect = { agent.model = it; showModelPicker = false }, onDismiss = { showModelPicker = false })
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { agent.openProjectFolder(it) }
+    if (showProjects) AlertDialog(onDismissRequest = { showProjects = false },
+        title = { Text("Projetos", fontSize = 17.sp) }, text = {
+            Column {
+                if (!agent.canChangeProject) Text("Desconecte o agente para trocar de projeto.", color = Muted, fontSize = 12.sp)
+                LazyColumn(Modifier.heightIn(max = 260.dp)) {
+                    items(agent.projects, key = { it.id }) { project ->
+                        TextButton(onClick = { agent.chooseProject(project); showProjects = false },
+                            enabled = agent.canChangeProject, modifier = Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text(project.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if (project.tree == null) "Pasta privada" else "Pasta externa • cópia local", color = Muted, fontSize = 11.sp)
+                            }
+                            if (project.id == agent.activeProject.id) Text("✓")
+                        }
+                    }
+                }
+                HorizontalDivider()
+                TextButton(enabled = agent.canChangeProject, onClick = {
+                    showProjects = false; folderPicker.launch(null)
+                }) { Text("Abrir pasta do Android") }
+                TextButton(enabled = agent.canChangeProject, onClick = {
+                    showProjects = false; projectName = ""; createProject = true
+                }) { Text("Novo projeto privado") }
+            }
+        }, confirmButton = { TextButton(onClick = { showProjects = false }) { Text("Fechar") } })
+    if (createProject) AlertDialog(onDismissRequest = { createProject = false },
+        title = { Text("Novo projeto", fontSize = 17.sp) },
+        text = { OutlinedTextField(projectName, { projectName = it.take(80) },
+            label = { Text("Nome") }, singleLine = true) },
+        confirmButton = { TextButton(enabled = projectName.isNotBlank(), onClick = {
+            agent.createProject(projectName); createProject = false
+        }) { Text("Criar pasta") } },
+        dismissButton = { TextButton(onClick = { createProject = false }) { Text("Cancelar") } })
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { agent.importFiles(it) }
     val exportPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { agent.finishExport(it) }
     agent.pendingFileApproval?.let { approval ->
@@ -98,6 +149,11 @@ private fun AgentScreen(agent: AgentViewModel) {
             confirmButton = { TextButton(onClick = { agent.decideFileApproval(true) }) { Text("Autorizar uma vez") } },
             dismissButton = { TextButton(onClick = { agent.decideFileApproval(false) }) { Text("Recusar") } })
     }
+    if (publishConfirm) AlertDialog(onDismissRequest = { publishConfirm = false },
+        title = { Text("Publicar arquivo na pasta original?") },
+        text = { Text("O arquivo exibido será criado na pasta selecionada. Arquivos existentes não serão sobrescritos.") },
+        confirmButton = { TextButton(onClick = { publishConfirm = false; agent.publishPreview() }) { Text("Publicar") } },
+        dismissButton = { TextButton(onClick = { publishConfirm = false }) { Text("Cancelar") } })
     agent.preview?.let { (name, contents) ->
         AlertDialog(onDismissRequest = agent::closePreview, title = { Text(name) },
             text = {
@@ -107,9 +163,13 @@ private fun AgentScreen(agent: AgentViewModel) {
                 }
             }, confirmButton = {
                 if (agent.verifiedFiles.any { it.path == name }) {
-                    TextButton(onClick = {
-                        if (agent.prepareExport(name)) exportPicker.launch(name.substringAfterLast('/'))
-                    }) { Text("Salvar cópia") }
+                    Row {
+                        if (agent.activeProject.tree != null) TextButton(enabled = !agent.importing && !agent.busy,
+                            onClick = { publishConfirm = true }) { Text("Publicar") }
+                        TextButton(onClick = {
+                            if (agent.prepareExport(name)) exportPicker.launch(name.substringAfterLast('/'))
+                        }) { Text("Salvar cópia") }
+                    }
                 } else TextButton(onClick = { copyReport(contents) }) { Text("Copiar") }
             }, dismissButton = { TextButton(onClick = agent::closePreview) { Text("Fechar") } })
     }
@@ -117,10 +177,10 @@ private fun AgentScreen(agent: AgentViewModel) {
         if (messages.isNotEmpty() && (!list.canScrollForward || agent.busy))
             list.scrollToItem(messages.lastIndex)
     }
-    Column(Modifier.fillMaxSize().background(Background).systemBarsPadding().imePadding().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().background(Background).systemBarsPadding().imePadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("KITT", color = Foreground, fontSize = 25.sp, fontWeight = FontWeight.SemiBold)
+                Text("KITT", color = Foreground, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                 SelectionContainer { Text(agent.status, color = Muted, fontSize = 12.sp) }
             }
             if (agent.connected) {
@@ -128,18 +188,26 @@ private fun AgentScreen(agent: AgentViewModel) {
                 TextButton(onClick = agent::disconnect) { Text("Sair") }
             } else if (agent.starting) TextButton(onClick = agent::disconnect) { Text("Cancelar") }
         }
+        if (!agent.remoteAgent) {
+            TextButton(onClick = { showProjects = true }, enabled = !agent.starting,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                Text("▸ " + agent.activeProject.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (!agent.connected && agent.projectStatus.isNotBlank())
+                Text(agent.projectStatus, color = Muted, fontSize = 11.sp)
+        }
         agent.diagnostic?.let { report ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { showDiagnostic = true }) { Text("Detalhes do erro") }
                 TextButton(onClick = { copyReport(report) }) { Text("Copiar erro") }
             }
         }
-        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Color(0xFF414952))
+        HorizontalDivider(Modifier.padding(vertical = 6.dp), color = Color(0xFF414952))
         if (!agent.connected && !agent.starting) {
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())) {
-            Text("Provedor de modelo ou agente", fontSize = 20.sp, fontWeight = FontWeight.Medium)
+            Text("Provedor de modelo ou agente", fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Text("Runtime local · APIs oficiais e gateways HTTPS", color = Muted, fontSize = 13.sp)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
             var providerMenu by remember { mutableStateOf(false) }
             Box(Modifier.fillMaxWidth()) {
                 OutlinedButton(onClick = { providerMenu = true },
@@ -212,16 +280,16 @@ private fun AgentScreen(agent: AgentViewModel) {
             }
             }
             Text("Credenciais de acesso ficam somente nesta sessão. O endpoint receberá os prompts do agente.",
-                color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 12.dp))
+                color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
             Button(agent::connect, enabled = agent.provider != null && (agent.remoteAgent || agent.model in agent.discoveredModels) && !agent.importing &&
                 !agent.discovering && !agent.signingIn && agent.hasCredential, modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(6.dp)) { Text(if (agent.remoteAgent) "Conectar agente Antigravity" else "Conectar") }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(6.dp))
             Text(if (agent.remoteAgent) "O agente opera no workspace do host segundo as regras do Antigravity. Solicitações de permissão são recusadas; permissões previamente autorizadas no host continuam válidas. Arquivos locais não são enviados." else "Workspace privado: leitura e gravação mediante aprovação explícita; sem shell ou acesso amplo ao aparelho.",
                 color = Muted, fontSize = 12.sp)
             if (!agent.remoteAgent) {
-            HorizontalDivider(Modifier.padding(vertical = 16.dp), color = Color(0xFF414952))
-            Text("Arquivos do workspace", fontSize = 20.sp, fontWeight = FontWeight.Medium)
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Color(0xFF414952))
+            Text("Arquivos do workspace", fontSize = 16.sp, fontWeight = FontWeight.Medium)
             Text("Importe cópias de código ou texto. O agente poderá incluir seu conteúdo no contexto enviado ao provedor configurado. Não selecione segredos.", color = Muted, fontSize = 12.sp)
             OutlinedButton(onClick = { documentPicker.launch(arrayOf("*/*")) },
                 enabled = !agent.importing, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
@@ -246,16 +314,16 @@ private fun AgentScreen(agent: AgentViewModel) {
             }
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list,
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (messages.isEmpty()) item {
-                    Text("Como posso ajudar?", fontSize = 20.sp, color = Foreground)
+                    Text("Como posso ajudar?", fontSize = 16.sp, color = Foreground)
                     Text("O agente está conectado. Envie uma tarefa.", color = Muted)
                 }
                 itemsIndexed(messages) { _, message ->
-                    Column(Modifier.fillMaxWidth().background(Surface, RoundedCornerShape(5.dp)).padding(12.dp)) {
+                    Column(Modifier.fillMaxWidth().background(if (message.role == "Você") Surface else Background, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 6.dp)) {
                         Text(message.role, color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(5.dp))
-                        SelectionContainer { Text(message.text, color = Foreground, fontSize = 15.sp) }
+                        SelectionContainer { Text(message.text, color = Foreground, fontSize = 14.sp) }
                     }
                 }
             }
@@ -277,14 +345,37 @@ private fun AgentScreen(agent: AgentViewModel) {
                     }, confirmButton = { TextButton(onClick = { showFiles = false }) { Text("Fechar") } })
             }
             if (agent.busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.Bottom) {
+            val slashQuery = input.takeIf { it.startsWith("/") && !it.contains(' ') && !it.contains('\n') }
+            val matches = if (slashQuery != null) agent.slashOptions.filter {
+                it.command.contains(slashQuery.drop(1), ignoreCase = true) ||
+                    it.description.contains(slashQuery.drop(1), ignoreCase = true)
+            } else emptyList()
+            if (slashQuery != null && !agent.remoteAgent && !agent.busy) {
+                Surface(shape = RoundedCornerShape(12.dp), color = Surface, modifier = Modifier.fillMaxWidth()) {
+                    LazyColumn(Modifier.heightIn(max = 180.dp).padding(4.dp)) {
+                        if (matches.isEmpty()) item { Text("Nenhum comando disponível.", color = Muted, modifier = Modifier.padding(8.dp)) }
+                        items(matches, key = { it.command }) { option ->
+                            TextButton(onClick = { input = option.insertion }, modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(option.command, fontSize = 13.sp)
+                                    Text(option.description, color = Muted, fontSize = 11.sp, maxLines = 2)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!agent.remoteAgent) TextButton(onClick = { input = "/" }, enabled = !agent.busy,
+                    contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.width(40.dp)) { Text("/") }
                 OutlinedTextField(input, { input = it }, modifier = Modifier.weight(1f),
-                    placeholder = { Text("Digite uma tarefa") }, maxLines = 5)
+                    placeholder = { Text("Mensagem ou /") }, maxLines = 4, shape = RoundedCornerShape(16.dp))
                 Spacer(Modifier.width(8.dp))
                 if (agent.busy) OutlinedButton(agent::cancel) { Text("Parar") }
                 else Button(onClick = { agent.send(input); input = "" },
-                    enabled = input.isNotBlank() && input.toByteArray().size <= 65536,
-                    shape = RoundedCornerShape(6.dp)) { Text("Enviar") }
+                    enabled = input.isNotBlank() && slashQuery == null && !agent.importing && input.toByteArray().size <= 65536,
+                    shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text("Enviar") }
             }
         }
     }
