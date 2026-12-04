@@ -345,6 +345,22 @@ private fun AgentScreen(agent: AgentViewModel) {
                     }, confirmButton = { TextButton(onClick = { showFiles = false }) { Text("Fechar") } })
             }
             if (agent.busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
+            if (!agent.remoteAgent) {
+                var modeMenu by remember { mutableStateOf(false) }
+                val modeLabels = mapOf("auto" to "Agente", "code" to "Editar arquivos", "ask" to "Perguntar")
+                Box {
+                    TextButton(onClick = { modeMenu = true }, enabled = !agent.busy,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                        Text((modeLabels[agent.turnMode] ?: "Agente") + " ▾", fontSize = 12.sp)
+                    }
+                    DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
+                        modeLabels.forEach { (mode, label) ->
+                            DropdownMenuItem(text = { Text(label, fontSize = 13.sp) },
+                                onClick = { agent.selectTurnMode(mode); modeMenu = false })
+                        }
+                    }
+                }
+            }
             val slashQuery = input.takeIf { it.startsWith("/") && !it.contains(' ') && !it.contains('\n') }
             val matches = if (slashQuery != null) agent.slashOptions.filter {
                 it.command.contains(slashQuery.drop(1), ignoreCase = true) ||
@@ -370,7 +386,11 @@ private fun AgentScreen(agent: AgentViewModel) {
                 if (!agent.remoteAgent) TextButton(onClick = { input = "/" }, enabled = !agent.busy,
                     contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.width(40.dp)) { Text("/") }
                 OutlinedTextField(input, { input = it }, modifier = Modifier.weight(1f),
-                    placeholder = { Text("Mensagem ou /") }, maxLines = 4, shape = RoundedCornerShape(16.dp))
+                    placeholder = { Text(when (agent.turnMode) {
+                        "code" -> "O que deseja criar ou editar?"
+                        "ask" -> "Faça uma pergunta"
+                        else -> "Mensagem ou /"
+                    }) }, maxLines = 4, shape = RoundedCornerShape(16.dp))
                 Spacer(Modifier.width(8.dp))
                 if (agent.busy) OutlinedButton(agent::cancel) { Text("Parar") }
                 else Button(onClick = { agent.send(input); input = "" },

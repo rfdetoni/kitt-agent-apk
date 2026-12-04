@@ -31,7 +31,7 @@ internal object Diagnostics {
 
     fun report(phase: String, provider: String, model: String, details: String,
                secrets: List<String>): String = redact(
-        "KITT Agent 0.5.0\nEtapa: $phase\nProvedor: $provider\nModelo: $model\n\n$details",
+        "KITT Agent 0.5.1\nEtapa: $phase\nProvedor: $provider\nModelo: $model\n\n$details",
         secrets
     )
 }

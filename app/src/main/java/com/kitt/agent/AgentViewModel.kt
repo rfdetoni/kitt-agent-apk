@@ -40,6 +40,12 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     private val sessionPrefKey get() = "session." + activeProject.id
     var slashOptions by mutableStateOf(listOf<SlashOption>())
         private set
+    var turnMode by mutableStateOf("auto")
+        private set
+
+    fun selectTurnMode(mode: String) {
+        if (!busy && !remoteAgent && mode in setOf("auto", "ask", "code")) turnMode = mode
+    }
     var providers by mutableStateOf(listOf<ProviderOption>())
         private set
     var providerId by mutableStateOf(prefs.getString("provider", "openai").orEmpty())
@@ -761,8 +767,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         activePromptId = requestId
         viewModelScope.launch {
             try {
-                request(requestId, "session/prompt", JSONObject().put("sessionId", id)
-                    .put("prompt", JSONArray().put(JSONObject().put("type", "text").put("text", text))))
+                val params = JSONObject().put("sessionId", id)
+                    .put("prompt", JSONArray().put(JSONObject().put("type", "text").put("text", text)))
+                if (!remoteAgent) params.put("_meta", JSONObject().put("kittMode", turnMode))
+                request(requestId, "session/prompt", params)
             } catch (e: Exception) {
                 activePromptId = null
                 busy = false
