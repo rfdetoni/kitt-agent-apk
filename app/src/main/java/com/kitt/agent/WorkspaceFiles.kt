@@ -117,6 +117,16 @@ internal class WorkspaceFiles(private val root: File) {
             .toList()
     }
 
+    /** Null = definitely absent; invalid, inaccessible or non-file targets fail closed. */
+    fun readExistingWorkspaceFile(path: String): ByteArray? {
+        require(validWorkspacePath(path))
+        val base = root.canonicalFile
+        val file = base.resolve(path)
+        require(file.canonicalFile == file.absoluteFile && file.toPath().startsWith(base.toPath()))
+        if (Files.notExists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null
+        return readWorkspaceFile(path)
+    }
+
     fun readWorkspaceFile(path: String): ByteArray {
         require(validWorkspacePath(path)) { "Caminho inválido." }
         val base = root.canonicalFile

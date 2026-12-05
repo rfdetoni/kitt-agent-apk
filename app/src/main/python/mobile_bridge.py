@@ -29,8 +29,16 @@ class Output:
         pass
 
 
+MOBILE_PLUGINS = frozenset({"kitt-project-intel", "kitt-dependency-audit", "kitt-openapi", "kitt-test-impact", "kitt-quality-report"})
+
+
 class Bridge:
-    def __init__(self, root, provider, endpoint, model, secret):
+    def __init__(self, root, provider, endpoint, model, secret, autonomy="supervised", plugins_json="[]"):
+        if autonomy not in {"read_only", "supervised"}:
+            raise ValueError("Invalid mobile autonomy")
+        plugins = json.loads(plugins_json)
+        if not isinstance(plugins, list) or len(plugins) > len(MOBILE_PLUGINS) or any(not isinstance(name, str) or name not in MOBILE_PLUGINS for name in plugins):
+            raise ValueError("Invalid mobile plugin selection")
         backend, protocol, endpoint = resolve_provider(provider, endpoint, secret)
         if not model.strip() or len(model) > 512:
             raise ValueError("Invalid model")
@@ -39,7 +47,7 @@ class Bridge:
         self.closed = threading.Event()
         self.phase = "preparando workspace"
         self.thread = threading.Thread(
-            target=self._run, args=(root, backend, protocol, endpoint, model, secret),
+            target=self._run, args=(root, backend, protocol, endpoint, model, secret, autonomy, frozenset(plugins)),
             name="kitt-mobile", daemon=True
         )
         self.thread.start()
@@ -74,9 +82,9 @@ class Bridge:
     def alive(self):
         return self.thread.is_alive()
 
-    def _run(self, root, backend, protocol, endpoint, model, secret):
+    def _run(self, root, backend, protocol, endpoint, model, secret, autonomy, plugins):
         try:
-            asyncio.run(self._serve(root, backend, protocol, endpoint, model, secret))
+            asyncio.run(self._serve(root, backend, protocol, endpoint, model, secret, autonomy, plugins))
         except Exception as exc:
             # Preserve the traceback without locals or known credentials.
             try:
@@ -89,7 +97,7 @@ class Bridge:
         finally:
             self.closed.set()
 
-    async def _serve(self, root, backend, protocol, endpoint, model, secret):
+    async def _serve(self, root, backend, protocol, endpoint, model, secret, autonomy, plugins):
         private = Path(root).resolve()
         private.mkdir(parents=True, exist_ok=True)
         os.environ["HOME"] = str(private / "home")
@@ -134,7 +142,7 @@ class Bridge:
         }
         (workspace / ".kitt-router.json").write_text(json.dumps(route), encoding="utf-8")
         self.phase = "configurando segurança e histórico"
-        AutonomyStore(str(workspace)).set_preset("supervised")
+        AutonomyStore(str(workspace)).set_preset(autonomy)
         config = RuntimeConfig(
             workspace_file_tools_only=True, economy_mode=True, architect_enabled=False, mcp_eager_connect=False,
             max_context_retrieval_tokens=1536,
@@ -149,6 +157,12 @@ class Bridge:
         try:
             self.phase = "construindo runtime"
             runtime = KittRuntime.build(str(workspace), config=config)
+            # Mobile plugin choices are operator preferences, never workspace metadata.
+            registry = runtime.extensions.plugins
+            for name, manifest in registry.discover().items():
+                allowed = (name in plugins and name in MOBILE_PLUGINS and manifest.source == "builtin"
+                           and manifest.permissions <= {"tools.register", "filesystem.read"})
+                (registry.enable if allowed else registry.disable)(name)
             self.phase = "iniciando runtime"
             await runtime.start()
             self.phase = "sessão ACP"
@@ -172,7 +186,10 @@ class Bridge:
                                     "description": skill.description[:160],
                                     "insertion": "/skill:" + skill.name + " "})
             self.events.put_nowait(json.dumps({"method": "mobile/ready", "params": {
-                "cwd": str(workspace), "slashOptions": options
+                "cwd": str(workspace), "slashOptions": options,
+                "plugins": [{"name": manifest.name, "description": manifest.description[:240],
+                             "active": registry.get(manifest.name) is not None}
+                            for manifest in registry.list_manifests()[:100]]
             }}))
             await ACPServer(runtime).serve(self.input, Output(self.events))
         finally:
@@ -183,5 +200,5 @@ class Bridge:
                 auth.logout(provider)
 
 
-def connect(root, provider, endpoint, model, secret):
-    return Bridge(root, provider, endpoint, model, secret)
+def connect(root, provider, endpoint, model, secret, autonomy="supervised", plugins_json="[]"):
+    return Bridge(root, provider, endpoint, model, secret, autonomy, plugins_json)

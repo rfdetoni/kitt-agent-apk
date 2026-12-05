@@ -85,6 +85,8 @@ private fun AgentScreen(agent: AgentViewModel) {
     var showCatalog by remember { mutableStateOf(false) }
     var showWorkspace by remember { mutableStateOf(false) }
     var showUsage by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    if (showSettings) AgentSettingsDialog(agent) { showSettings = false }
     if (showWorkspace && !agent.remoteAgent) WorkspaceBrowser(agent) { showWorkspace = false }
     if (showUsage) AlertDialog(onDismissRequest = { showUsage = false }, title = { Text("Consumo do projeto") },
         text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -211,6 +213,7 @@ private fun AgentScreen(agent: AgentViewModel) {
                 Text("KITT", color = Foreground, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                 SelectionContainer { Text(agent.status, color = Muted, fontSize = 12.sp) }
             }
+            TextButton(onClick = { showSettings = true }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("⚙", fontSize = 19.sp) }
             if (agent.connected) {
                 if (!agent.remoteAgent) TextButton(onClick = agent::newSession, enabled = !agent.busy && !agent.graphBusy) { Text("Novo") }
                 TextButton(onClick = agent::disconnect) { Text("Sair") }
@@ -658,30 +661,79 @@ private fun CapabilityCatalogDialog(agent: AgentViewModel, onSelect: (String) ->
 
 @Composable
 private fun WorkspaceBrowser(agent: AgentViewModel, onDismiss: () -> Unit) {
-    AlertDialog(onDismissRequest = onDismiss, title = { Text("Arquivos do projeto") },
+    val expanded = remember { mutableStateListOf<String>() }
+    var changedOnly by remember { mutableStateOf(false) }
+    val folders = agent.treeFolders
+    val changes = agent.fileChanges
+    val rows = remember(folders, expanded.toList()) {
+        buildList<Pair<WorkspaceEntry, Int>> {
+            fun walk(path: String, depth: Int) {
+                if (depth > 8) return
+                for (entry in folders[path].orEmpty()) {
+                    if (size >= 1024) return
+                    add(entry to depth)
+                    if (entry.directory && entry.path in expanded) walk(entry.path, depth + 1)
+                }
+            }
+            walk("", 0)
+        }
+    }
+    fun markColor(mark: String): Color = when (mark) {
+        "A" -> Color(0xFF9FC8AD)
+        "M" -> Color(0xFFE3C08F)
+        else -> Muted
+    }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text(agent.activeProject.name, fontSize = 17.sp) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("/" + agent.browsePath, color = Muted, fontSize = 12.sp)
-                if (agent.browsePath.isNotEmpty()) TextButton(enabled = !agent.browseBusy, onClick = {
-                    agent.browseWorkspace(agent.browsePath.substringBeforeLast('/', ""))
-                }) { Text("↑ Pasta anterior") }
+                Text("Workspace privado · alterações verificadas pelo agente", color = Muted, fontSize = 11.sp)
+                Row {
+                    TextButton(onClick = { changedOnly = false }, enabled = changedOnly) { Text("Árvore") }
+                    TextButton(onClick = { changedOnly = true }, enabled = !changedOnly) { Text("Alterações (${changes.size})") }
+                    TextButton(enabled = !agent.browseBusy && !agent.busy, onClick = {
+                        expanded.clear(); agent.browseWorkspace()
+                    }) { Text("Atualizar") }
+                }
+                Text("A criado · M alterado · V verificado", color = Muted, fontSize = 11.sp)
                 if (agent.browseBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (agent.browseError.isNotBlank()) Text(agent.browseError, color = MaterialTheme.colorScheme.error)
-                LazyColumn(Modifier.heightIn(max = 340.dp)) {
-                    items(agent.workspaceEntries, key = { it.path }) { entry ->
-                        TextButton(enabled = !agent.browseBusy && !agent.busy,
-                            onClick = {
-                                if (entry.directory) agent.browseWorkspace(entry.path)
-                                else { onDismiss(); agent.previewWorkspace(entry.path) }
-                            }, modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
-                            Text((if (entry.directory) "▸ " else "· ") + entry.path.substringAfterLast('/'),
-                                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
-                            if (!entry.directory) Text("${entry.bytes} B", color = Muted, fontSize = 11.sp)
+                LazyColumn(Modifier.heightIn(max = 380.dp).fillMaxWidth()) {
+                    if (changedOnly) {
+                        if (changes.isEmpty()) item { Text("Nenhuma alteração registrada.", color = Muted) }
+                        items(changes.entries.sortedBy { it.key }, key = { it.key }) { (path, mark) ->
+                            TextButton(enabled = !agent.busy && !agent.browseBusy, onClick = {
+                                onDismiss(); agent.previewWorkspace(path)
+                            }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                Text(path, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                Text(mark, color = markColor(mark))
+                            }
+                        }
+                    } else {
+                        if (rows.isEmpty() && !agent.browseBusy) item { Text("Pasta vazia ou não carregada.", color = Muted) }
+                        items(rows, key = { it.first.path }) { (entry, depth) ->
+                            val mark = if (entry.directory) {
+                                if (changes.keys.any { it.startsWith(entry.path + "/") }) "•" else ""
+                            } else changes[entry.path].orEmpty()
+                            TextButton(enabled = !agent.browseBusy && !agent.busy,
+                                onClick = {
+                                    if (entry.directory) {
+                                        if (entry.path in expanded) expanded.remove(entry.path)
+                                        else if (depth < 8) {
+                                            expanded.add(entry.path)
+                                            if (entry.path !in folders) agent.browseWorkspace(entry.path)
+                                        }
+                                    } else { onDismiss(); agent.previewWorkspace(entry.path) }
+                                }, modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(start = (depth * 12 + 4).dp, end = 4.dp, top = 0.dp, bottom = 0.dp)) {
+                                val prefix = if (!entry.directory) "· " else if (entry.path in expanded) "▾ " else "▸ "
+                                Text(prefix + entry.path.substringAfterLast('/'), modifier = Modifier.weight(1f),
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+                                if (mark.isNotEmpty()) Text(mark, color = markColor(mark), fontSize = 12.sp)
+                            }
                         }
                     }
                 }
-                Text("Até 512 entradas visíveis por pasta.", fontSize = 11.sp, color = Muted)
+                Text("Histórico de gravações verificadas, não um status Git. Limites: 64 pastas, 512 entradas por pasta.", fontSize = 11.sp, color = Muted)
             }
         }, confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } })
 }

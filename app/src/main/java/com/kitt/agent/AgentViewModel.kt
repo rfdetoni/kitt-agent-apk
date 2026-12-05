@@ -21,7 +21,7 @@ import org.json.JSONObject
 import java.io.File
 
 data class ChatMessage(val role: String, val text: String)
-data class FileApproval(val id: String, val path: String, val content: String, val diff: PreviewDiff? = null, val comparison: String = "Comparando com a cópia local…")
+data class FileApproval(val id: String, val path: String, val content: String, val diff: PreviewDiff? = null, val comparison: String = "Comparando com a cópia local…", val change: String = "V")
 data class VerifiedFile(val path: String, val bytes: Long)
 data class SlashOption(val command: String, val description: String, val insertion: String)
 data class ProviderOption(val id: String, val name: String, val endpoint: String, val editable: Boolean, val requiresKey: Boolean)
@@ -90,6 +90,46 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var verifiedFiles by mutableStateOf(listOf<VerifiedFile>())
         private set
+    var treeFolders by mutableStateOf<Map<String, List<WorkspaceEntry>>>(emptyMap())
+        private set
+    var fileChanges by mutableStateOf(loadFileChanges(activeProject.id))
+        private set
+    private val approvedChanges = mutableMapOf<String, String>()
+    var autonomy by mutableStateOf(prefs.getString("mobile.autonomy", "supervised")?.takeIf { it in setOf("read_only", "supervised") } ?: "supervised")
+        private set
+    var selectedPlugins by mutableStateOf(prefs.getStringSet("mobile.plugins", emptySet()).orEmpty().intersect(MobilePlugins.keys))
+        private set
+    var pluginInventory by mutableStateOf<List<MobilePlugin>>(emptyList())
+        private set
+
+    fun setAutonomy(value: String) {
+        if (!canChangeProject || value !in setOf("read_only", "supervised")) return
+        prefs.edit().putString("mobile.autonomy", value).apply()
+        autonomy = value
+    }
+
+    fun setPlugin(name: String, selected: Boolean) {
+        if (!canChangeProject || name !in MobilePlugins) return
+        selectedPlugins = if (selected) selectedPlugins + name else selectedPlugins - name
+        prefs.edit().putStringSet("mobile.plugins", selectedPlugins.toSet()).apply()
+    }
+
+    private fun loadFileChanges(projectId: String): Map<String, String> {
+        val json = runCatching { JSONObject(prefs.getString("changes." + projectId, "{}") ?: "{}") }.getOrElse { JSONObject() }
+        return json.keys().asSequence().take(512).filter { WorkspaceFiles.validWorkspacePath(it) }
+            .mapNotNull { path -> json.optString(path).takeIf { it in setOf("A", "M", "V") }?.let { path to it } }.toMap()
+    }
+
+    private fun recordVerifiedChange(path: String) {
+        val current = approvedChanges.remove(path) ?: "V"
+        val previous = fileChanges[path]
+        val mark = if (previous == "A") "A" else if (current == "N") previous ?: return
+            else if (current == "V" && previous != null) previous else current
+        fileChanges = ((fileChanges - path) + (path to mark)).entries.toList().takeLast(512).associate { it.toPair() }
+        prefs.edit().putString("changes." + activeProject.id, JSONObject(fileChanges).toString()).apply()
+        treeFolders = emptyMap()
+    }
+
     private var exportBytes: ByteArray? = null
     var previewIsWorkspace by mutableStateOf(false)
         private set
@@ -183,6 +223,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         activeProject = project
         usage = ProjectUsage.load(prefs, project.id)
         workspaceEntries = emptyList()
+        treeFolders = emptyMap()
+        fileChanges = loadFileChanges(project.id)
+        approvedChanges.clear()
+        pluginInventory = emptyList()
         browsePath = ""
         browseError = ""
         projects = projectStore.list()
@@ -244,6 +288,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val result = withContext(Dispatchers.IO) { projectStore.refresh(selected) }
                 workspaceEntries = emptyList()
+                treeFolders = emptyMap()
                 browsePath = ""
                 preview = null
                 verifiedFiles = emptyList()
@@ -342,6 +387,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 if (selected == activeProject) {
                     browsePath = path
                     workspaceEntries = entries
+                    treeFolders = if (path.isEmpty()) mapOf("" to entries)
+                        else if (treeFolders.size < 64 || path in treeFolders) treeFolders + (path to entries)
+                        else { browseError = "Limite de pastas abertas. Atualize a árvore."; treeFolders }
                 }
             } catch (e: Exception) {
                 browseError = "Não foi possível abrir a pasta."
@@ -413,12 +461,15 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     fun decideFileApproval(allow: Boolean) {
         val pending = pendingFileApproval ?: return
         pendingFileApproval = null
+        val permitted = allow && autonomy == "supervised"
+        if (permitted) approvedChanges[pending.path] = pending.change
         viewModelScope.launch {
             try {
-                permissionReply(pending.id, allow)
-                add("status", if (allow) "Escrita autorizada: " + pending.path
+                permissionReply(pending.id, permitted)
+                add("status", if (permitted) "Escrita autorizada: " + pending.path
                     else "Escrita recusada: " + pending.path)
             } catch (e: Exception) {
+                approvedChanges.remove(pending.path)
                 failure("Falha ao responder à aprovação.", "Aprovação ACP", e)
             }
         }
@@ -645,6 +696,8 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         }
         val selectedEndpoint = endpoint.trim().trimEnd('/')
         val selectedModel = if (remoteAgent) "" else model.trim()
+        val selectedAutonomy = autonomy
+        val pluginJson = JSONArray(selectedPlugins.toList().sorted()).toString()
         val secret = credential() ?: return
         clearDiagnostic()
         activeSecret = secret
@@ -660,7 +713,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                         if (selected.id == "antigravity-acp") RemoteAcpTransport(selectedEndpoint, secret)
                         else PythonTransport(python().getModule("mobile_bridge").callAttr(
                             "connect", projectStore.root(activeProject).absolutePath,
-                            selected.id, selectedEndpoint, selectedModel, secret
+                            selected.id, selectedEndpoint, selectedModel, secret, selectedAutonomy, pluginJson
                         ))
                     }
                     bridge = created
@@ -704,6 +757,8 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 pendingFileApproval = null
+                approvedChanges.clear()
+                pluginInventory = emptyList()
                 toolRows.clear()
                 slashOptions = emptyList()
                 bridge = null
@@ -811,7 +866,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         graphRequestId = id
         val args = JSONObject().put("action", action).put("hops", hops.coerceIn(1, 8)).put("limit", 20)
         if (action == "path") args.put("source", query.trim()).put("target", target.trim())
-        else if (action in setOf("query", "neighbors", "affected")) args.put("query", query.trim())
+        else if (action in setOf("query", "neighbors", "affected", "symbol")) args.put("query", query.trim())
         viewModelScope.launch {
             try {
                 request(id, "kitt/graph", JSONObject().put("sessionId", sid).put("query", args))
@@ -829,6 +884,11 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         when (frame.optString("method")) {
             "mobile/ready" -> {
                 cwd = params.getString("cwd")
+                val plugins = params.optJSONArray("plugins") ?: JSONArray()
+                pluginInventory = (0 until minOf(plugins.length(), 100)).mapNotNull { i ->
+                    val row = plugins.optJSONObject(i) ?: return@mapNotNull null
+                    MobilePlugin(row.optString("name"), row.optString("description").take(240), row.optBoolean("active"))
+                }
                 val options = params.optJSONArray("slashOptions") ?: JSONArray()
                 slashOptions = (0 until options.length()).mapNotNull { i ->
                     val entry = options.optJSONObject(i) ?: return@mapNotNull null
@@ -860,6 +920,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                             val bytes = receipt.optLong("bytes", -1L)
                             if (path.isNotBlank() && bytes in 0L..WorkspaceFiles.MAX_BYTES.toLong()) {
                                 verifiedFiles = verifiedFiles.filterNot { it.path == path } + VerifiedFile(path, bytes)
+                                if (WorkspaceFiles.validWorkspacePath(path)) recordVerifiedChange(path)
                                 add("status", "Arquivo gravado e verificado: $path ($bytes bytes)")
                             }
                         } else {
@@ -875,7 +936,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 val path = raw?.optString("path").orEmpty()
                 val content = raw?.opt("content")
                 val id = frame.opt("id")
-                if (!remoteAgent && id is String && id.startsWith("kitt_permission_") &&
+                if (!remoteAgent && autonomy == "supervised" && id is String && id.startsWith("kitt_permission_") &&
                     params.optString("sessionId") == session && busy && pendingFileApproval == null &&
                     call?.optString("title") == "write_file" && call.optString("kind") == "edit" &&
                     WorkspaceFiles.validWorkspacePath(path) && content is String &&
@@ -888,14 +949,18 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     viewModelScope.launch {
                         val comparison = withContext(Dispatchers.IO) {
                             runCatching {
-                                val original = files.readWorkspaceFile(path).toString(Charsets.UTF_8)
-                                LineDiff.compare(original, content)
+                                val original = files.readExistingWorkspaceFile(path)?.toString(Charsets.UTF_8)
+                                val diff = LineDiff.compare(original.orEmpty(), content)
+                                val change = if (original == null) "A" else if (original == content) "N" else "M"
+                                diff to change
                             }
                         }
                         if (pendingFileApproval?.id == id) {
-                            pendingFileApproval = approval.copy(diff = comparison.getOrNull(),
-                                comparison = if (comparison.isSuccess) "Comparação com a cópia local observada"
-                                else "Original indisponível ou arquivo novo; confira o conteúdo integral.")
+                            val observed = comparison.getOrNull()
+                            pendingFileApproval = approval.copy(diff = observed?.first, change = observed?.second ?: "V",
+                                comparison = if (observed?.second == "A") "Novo arquivo na cópia local"
+                                else if (observed != null) "Comparação com a cópia local observada"
+                                else "Original indisponível; confira o conteúdo integral.")
                         }
                     }
                 } else if (id != null && id != JSONObject.NULL) {
@@ -951,6 +1016,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             status = readyStatus()
         } else if (id == activePromptId) {
             pendingFileApproval = null
+            approvedChanges.clear()
             busy = false
             activePromptId = null
             if (!remoteAgent && error == null) result.optJSONObject("_meta")?.optJSONObject("kittUsage")?.let { observed ->
@@ -994,7 +1060,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val params = JSONObject().put("sessionId", id)
                     .put("prompt", JSONArray().put(JSONObject().put("type", "text").put("text", text)))
-                if (!remoteAgent) params.put("_meta", JSONObject().put("kittMode", turnMode))
+                if (!remoteAgent) params.put("_meta", JSONObject().put("kittMode", if (autonomy == "read_only") "ask" else turnMode))
                 request(requestId, "session/prompt", params)
             } catch (e: Exception) {
                 activePromptId = null
