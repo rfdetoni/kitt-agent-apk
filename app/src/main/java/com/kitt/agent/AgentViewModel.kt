@@ -245,7 +245,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 browsePath = ""
                 preview = null
                 verifiedFiles = emptyList()
-                projectStatus = "${result.updated} atualizados · ${result.unchanged} iguais · ${result.conflicts} conflitos preservados · ${result.skipped} ignorados."
+                projectStatus = "${result.updated} atualizados · ${result.unchanged} iguais · ${result.localChanges} alterações locais preservadas · ${result.conflicts} conflitos preservados · ${result.skipped} ignorados."
                 imports = withContext(Dispatchers.IO) { workspaceFiles.list() }
             } catch (e: Exception) {
                 failure("Falha ao atualizar pasta; alterações já realizadas foram preservadas.", "Sincronização SAF", e)
