@@ -79,6 +79,8 @@ private fun AgentScreen(agent: AgentViewModel) {
     var showDiagnostic by remember { mutableStateOf(false) }
     var showModelPicker by remember { mutableStateOf(false) }
     var showProjects by remember { mutableStateOf(false) }
+    var showGraph by remember { mutableStateOf(false) }
+    if (showGraph && agent.connected && !agent.remoteAgent) KnowledgeGraphDialog(agent) { showGraph = false }
     var createProject by remember { mutableStateOf(false) }
     var projectName by remember { mutableStateOf("") }
     var publishConfirm by remember { mutableStateOf(false) }
@@ -184,7 +186,7 @@ private fun AgentScreen(agent: AgentViewModel) {
                 SelectionContainer { Text(agent.status, color = Muted, fontSize = 12.sp) }
             }
             if (agent.connected) {
-                if (!agent.remoteAgent) TextButton(onClick = agent::newSession, enabled = !agent.busy) { Text("Novo") }
+                if (!agent.remoteAgent) TextButton(onClick = agent::newSession, enabled = !agent.busy && !agent.graphBusy) { Text("Novo") }
                 TextButton(onClick = agent::disconnect) { Text("Sair") }
             } else if (agent.starting) TextButton(onClick = agent::disconnect) { Text("Cancelar") }
         }
@@ -350,7 +352,10 @@ private fun AgentScreen(agent: AgentViewModel) {
             if (!agent.remoteAgent) {
                 var modeMenu by remember { mutableStateOf(false) }
                 val modeLabels = mapOf("auto" to "Agente", "code" to "Editar arquivos", "ask" to "Perguntar")
-                Box {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showGraph = true; agent.clearGraph() }, enabled = !agent.busy && !agent.graphBusy,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("Grafo", fontSize = 12.sp) }
+                    Box {
                     TextButton(onClick = { modeMenu = true }, enabled = !agent.busy,
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
                         Text((modeLabels[agent.turnMode] ?: "Agente") + " ▾", fontSize = 12.sp)
@@ -363,6 +368,7 @@ private fun AgentScreen(agent: AgentViewModel) {
                     }
                 }
             }
+            }
             val slashQuery = input.takeIf { it.startsWith("/") && !it.contains(' ') && !it.contains('\n') }
             val matches = if (slashQuery != null) agent.slashOptions.filter {
                 it.command.contains(slashQuery.drop(1), ignoreCase = true) ||
@@ -373,7 +379,10 @@ private fun AgentScreen(agent: AgentViewModel) {
                     LazyColumn(Modifier.heightIn(max = 180.dp).padding(4.dp)) {
                         if (matches.isEmpty()) item { Text("Nenhum comando disponível.", color = Muted, modifier = Modifier.padding(8.dp)) }
                         items(matches, key = { it.command }) { option ->
-                            TextButton(onClick = { input = option.insertion }, modifier = Modifier.fillMaxWidth(),
+                            TextButton(onClick = {
+                                if (option.command == "/graph") { input = ""; agent.clearGraph(); showGraph = true }
+                                else input = option.insertion
+                            }, modifier = Modifier.fillMaxWidth(),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
                                 Column(Modifier.weight(1f)) {
                                     Text(option.command, fontSize = 13.sp)
@@ -396,7 +405,7 @@ private fun AgentScreen(agent: AgentViewModel) {
                 Spacer(Modifier.width(8.dp))
                 if (agent.busy) OutlinedButton(agent::cancel) { Text("Parar") }
                 else Button(onClick = { agent.send(input); input = "" },
-                    enabled = input.isNotBlank() && slashQuery == null && !agent.importing && input.toByteArray().size <= 65536,
+                    enabled = input.isNotBlank() && slashQuery == null && !agent.importing && !agent.graphBusy && input.toByteArray().size <= 65536,
                     shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text("Enviar") }
             }
         }
@@ -434,4 +443,89 @@ private fun ModelPicker(models: List<String>, names: Map<String, String>, select
                 }
             }
         }, confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } })
+}
+
+
+@Composable
+private fun KnowledgeGraphDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
+    val actions = linkedMapOf(
+        "stats" to "Visão geral", "query" to "Buscar", "neighbors" to "Vizinhos",
+        "affected" to "Impacto", "path" to "Caminho", "hubs" to "Centrais", "communities" to "Grupos"
+    )
+    var action by remember { mutableStateOf("stats") }
+    var query by remember { mutableStateOf("") }
+    var target by remember { mutableStateOf("") }
+    var menu by remember { mutableStateOf(false) }
+    var hops by remember { mutableStateOf(2) }
+    val needsQuery = action in setOf("query", "neighbors", "affected", "path")
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Grafo do projeto") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Consulta local · sem chamadas à LLM", color = Muted, fontSize = 12.sp)
+                Box {
+                    OutlinedButton(onClick = { menu = true }, enabled = !agent.graphBusy) {
+                        Text(actions[action] ?: action)
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        actions.forEach { (key, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = {
+                                action = key; menu = false; agent.clearGraph()
+                            })
+                        }
+                    }
+                }
+                if (needsQuery) OutlinedTextField(query, { query = it.take(512) },
+                    label = { Text(if (action == "path") "Origem" else "Arquivo ou símbolo") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (action == "path") OutlinedTextField(target, { target = it.take(512) },
+                    label = { Text("Destino") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (needsQuery) {
+                    Text("Profundidade: $hops", fontSize = 12.sp, color = Muted)
+                    Slider(value = hops.toFloat(), onValueChange = { hops = it.toInt() },
+                        valueRange = 1f..8f, steps = 6)
+                }
+                if (agent.graphBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (agent.graphError.isNotBlank()) Text(agent.graphError, color = MaterialTheme.colorScheme.error)
+                agent.graphResult?.let { result ->
+                    val nodes = result.optJSONArray("nodes")
+                    val edges = result.optJSONArray("edges")
+                    val communities = result.optJSONArray("communities")
+                    val path = result.optJSONArray("path")
+                    Column(Modifier.heightIn(max = 270.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (result.optBoolean("partial")) Text("Índice parcial ou consulta limitada.", color = Muted, fontSize = 12.sp)
+                        if (result.has("files")) Text("${result.optInt("files")} arquivos · ${result.optInt("edges")} relações · ${result.optInt("symbols")} símbolos")
+                        if (path != null) Text((0 until path.length()).joinToString(" → ") { path.optString(it) })
+                        if (result.has("status")) Text(result.optString("status"), color = Muted)
+                        if (result.has("source_candidates")) Text("Origens: " + result.optJSONArray("source_candidates"))
+                        if (result.has("target_candidates")) Text("Destinos: " + result.optJSONArray("target_candidates"))
+                        if (nodes != null) for (i in 0 until nodes.length()) {
+                            val node = nodes.optJSONObject(i) ?: continue
+                            Text(node.optString("path"), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("${node.optInt("incoming")} entradas · ${node.optInt("outgoing")} saídas · ${node.optInt("symbol_count")} símbolos",
+                                fontSize = 11.sp, color = Muted)
+                        }
+                        if (edges != null) for (i in 0 until edges.length()) {
+                            val edge = edges.optJSONObject(i) ?: continue
+                            val evidence = edge.optJSONObject("evidence")
+                            Text(edge.optString("source") + " → " + edge.optString("target"), fontSize = 12.sp)
+                            Text("Inferida · " + edge.optString("kind") +
+                                (evidence?.let { " · linha " + it.optString("line") } ?: ""),
+                                fontSize = 11.sp, color = Muted)
+                        }
+                        if (communities != null) for (i in 0 until communities.length()) {
+                            val group = communities.optJSONObject(i) ?: continue
+                            Text("Grupo ${i + 1} · ${group.optInt("size")} arquivos", fontSize = 13.sp)
+                            val files = group.optJSONArray("files")
+                            if (files != null) Text((0 until files.length()).joinToString("\n") { files.optString(it) }, fontSize = 11.sp, color = Muted)
+                        }
+                        Text("Relações inferidas pelo índice: confirme no código antes de alterar.", color = Muted, fontSize = 11.sp)
+                    }
+                }
+            }
+        }, confirmButton = {
+            TextButton(onClick = { agent.queryGraph(action, query, target, hops) },
+                enabled = !agent.graphBusy && !agent.busy && (!needsQuery || query.isNotBlank()) &&
+                    (action != "path" || target.isNotBlank())) { Text("Consultar") }
+        }, dismissButton = { TextButton(onClick = onDismiss) { Text("Fechar") } })
 }

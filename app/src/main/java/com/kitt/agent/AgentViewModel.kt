@@ -108,6 +108,13 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     private var cwd = ""
     private var promptId = 10
     private var activePromptId: Int? = null
+    private var graphRequestId: Int? = null
+    var graphBusy by mutableStateOf(false)
+        private set
+    var graphResult by mutableStateOf<JSONObject?>(null)
+        private set
+    var graphError by mutableStateOf("")
+        private set
     private val toolRows = mutableMapOf<String, Pair<Int, String>>()
     private var loading = false
     var imports by mutableStateOf(listOf<ImportedFile>())
@@ -614,6 +621,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 busy = false
                 starting = false
                 activePromptId = null
+                graphRequestId = null
+                graphBusy = false
+                clearGraph()
                 if (status == "Encerrando...") status = "Desconectado"
             }
         }
@@ -664,6 +674,33 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             add("status", label)
         }
         if (completed) toolRows.remove(id)
+    }
+
+    fun clearGraph() {
+        graphResult = null
+        graphError = ""
+    }
+
+    fun queryGraph(action: String, query: String, target: String, hops: Int) {
+        val sid = session ?: return
+        if (!connected || remoteAgent || busy || graphBusy || importing) return
+        graphBusy = true
+        clearGraph()
+        val id = ++promptId
+        graphRequestId = id
+        val args = JSONObject().put("action", action).put("hops", hops.coerceIn(1, 8)).put("limit", 20)
+        if (action == "path") args.put("source", query.trim()).put("target", target.trim())
+        else if (action in setOf("query", "neighbors", "affected")) args.put("query", query.trim())
+        viewModelScope.launch {
+            try {
+                request(id, "kitt/graph", JSONObject().put("sessionId", sid).put("query", args))
+            } catch (e: Exception) {
+                graphRequestId = null
+                graphBusy = false
+                graphError = "Falha ao consultar o grafo."
+                failure(graphError, "Grafo local", e)
+            }
+        }
     }
 
     private suspend fun handle(frame: JSONObject) {
@@ -735,6 +772,13 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val id = frame.optInt("id", -1)
         val error = frame.optJSONObject("error")
         val result = frame.optJSONObject("result") ?: JSONObject()
+        if (id == graphRequestId) {
+            graphRequestId = null
+            graphBusy = false
+            if (error == null) graphResult = result
+            else graphError = Diagnostics.redact(error.optString("message"), listOf(activeSecret, key))
+            return
+        }
         if (id == 1 && error == null) {
             val saved = if (remoteAgent) null else prefs.getString(sessionPrefKey, null)
             loading = saved != null
@@ -797,7 +841,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     fun send(text: String) {
         val id = session ?: return
-        if (!connected || busy || importing || text.isBlank() || text.toByteArray().size > 65536) return
+        if (!connected || busy || graphBusy || importing || text.isBlank() || text.toByteArray().size > 65536) return
         busy = true
         toolRows.clear()
         clearDiagnostic()
@@ -839,7 +883,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun newSession() {
-        if (!connected || busy || remoteAgent) return
+        if (!connected || busy || graphBusy || remoteAgent) return
         viewModelScope.launch {
             loading = false
             connected = false

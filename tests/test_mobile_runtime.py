@@ -23,7 +23,7 @@ profile = dict(backend='openai', protocol='openai-chatgpt-plan',
     'routing': {task: 'mobile' for task in ('context-gather','summarize','code-generation','code-edit','validate-diff')}
 }))
 AutonomyStore(str(root)).set_preset('supervised')
-config = RuntimeConfig(workspace_file_tools_only=True, architect_enabled=False, daemon_enabled=False, daemon_auto_start=False,
+config = RuntimeConfig(workspace_file_tools_only=True, economy_mode=True, architect_enabled=False, daemon_enabled=False, daemon_auto_start=False,
     scheduler_enabled=False, wake_scheduler_enabled=False,
     executable_skills_enabled=False, retained_agents_enabled=False,
     peer_agent_messages_enabled=False, provider_failover_enabled=False,
@@ -31,6 +31,9 @@ config = RuntimeConfig(workspace_file_tools_only=True, architect_enabled=False, 
     max_index_files=1000, max_index_bytes=16*1024*1024)
 runtime = KittRuntime.build(str(root), config=config)
 try:
+    assert runtime.compaction.summarizer is None
+    assert not runtime.processor.enable_context_summary
+    assert runtime.registry.repository_index.query_graph({'action':'stats'})['action'] == 'stats'
     assert not runtime.children.enabled
     assert runtime.children.max_children == 0
     assert runtime.registry.policy.evaluate_tool('write_file', {'path':'index.html','content':'ok'}) == 'ASK'

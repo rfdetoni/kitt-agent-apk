@@ -136,7 +136,8 @@ class Bridge:
         self.phase = "configurando segurança e histórico"
         AutonomyStore(str(workspace)).set_preset("supervised")
         config = RuntimeConfig(
-            workspace_file_tools_only=True, architect_enabled=False,
+            workspace_file_tools_only=True, economy_mode=True, architect_enabled=False,
+            max_context_retrieval_tokens=1536,
             daemon_enabled=False, daemon_auto_start=False,
             scheduler_enabled=False, wake_scheduler_enabled=False,
             executable_skills_enabled=False, retained_agents_enabled=False,
@@ -156,10 +157,12 @@ class Bridge:
                 "repo.list": ("Listar arquivos", "Liste os arquivos do workspace: "),
                 "repo.read": ("Ler arquivo", "Leia o arquivo do workspace: "),
                 "repo.write_file": ("Gravar arquivo com aprovação", "Crie ou edite no workspace o arquivo: "),
+                "repo.graph": ("Consultar dependências com o agente", "Use repo.graph para analisar: "),
             }
             options = [{"command": "/tool:" + operation,
                         "description": tool_help[operation][0],
                         "insertion": tool_help[operation][1]} for operation in OPERATIONS]
+            options.insert(0, {"command": "/graph", "description": "Grafo local sem tokens", "insertion": "/graph "})
             for skill in runtime.skills.list_skills()[:100]:
                 if skill.trusted:
                     options.append({"command": "/skill:" + skill.name,
