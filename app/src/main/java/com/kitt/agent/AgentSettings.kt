@@ -1,5 +1,9 @@
 package com.kitt.agent
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,7 +25,15 @@ data class MobilePlugin(val name: String, val description: String, val active: B
 
 @Composable
 internal fun AgentSettingsDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
+    val context = LocalContext.current
     val editable = agent.canChangeProject
+    fun openDownload(url: String) {
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(context, "Nenhum navegador disponível.", Toast.LENGTH_SHORT).show()
+        }
+    }
     var tab by remember { mutableStateOf(0) }
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Configurações do agente", fontSize = 17.sp) },
         text = {
@@ -29,6 +41,7 @@ internal fun AgentSettingsDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
                 Row {
                     TextButton(onClick = { tab = 0 }, enabled = tab != 0) { Text("Autonomia") }
                     TextButton(onClick = { tab = 1 }, enabled = tab != 1) { Text("Plug-ins") }
+                    TextButton(onClick = { tab = 2 }, enabled = tab != 2) { Text("Downloads") }
                 }
                 if (agent.remoteAgent) Text("Configurações locais; o agente remoto é controlado pelo host.", fontSize = 12.sp)
                 if (!editable) Text("Desconecte para modificar configurações.", fontSize = 12.sp)
@@ -45,7 +58,7 @@ internal fun AgentSettingsDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
                     }
                     HorizontalDivider()
                     Text("O perfil Android não autoriza comandos de shell, gravações automáticas ou servidores MCP remotos.", fontSize = 12.sp)
-                } else {
+                } else if (tab == 1) {
                     Text("Plug-ins internos permitidos · aplicados na próxima conexão. Não ampliam a superfície de ferramentas do agente.", fontSize = 12.sp)
                     for ((name, label) in MobilePlugins) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -64,6 +77,16 @@ internal fun AgentSettingsDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
                         Text("Outros plug-ins (bloqueados no perfil Android)", fontSize = 12.sp)
                         for (plugin in unavailable) Text(plugin.name, fontSize = 11.sp)
                     }
+                } else {
+                    Text("Versões oficiais · GitHub", fontSize = 14.sp)
+                    Text("O repositório é privado. Entre no GitHub pelo navegador com uma conta autorizada.", fontSize = 12.sp)
+                    TextButton(onClick = { openDownload("https://github.com/rfdetoni/kitt-agent-apk/releases/latest") }, modifier = Modifier.fillMaxWidth()) { Text("Última versão estável") }
+                    Text("Release assinada, quando publicada. Se não existir, consulte as releases.", fontSize = 11.sp)
+                    TextButton(onClick = { openDownload("https://github.com/rfdetoni/kitt-agent-apk/releases") }, modifier = Modifier.fillMaxWidth()) { Text("Todas as releases") }
+                    HorizontalDivider()
+                    TextButton(onClick = { openDownload("https://github.com/rfdetoni/kitt-agent-apk/actions/workflows/android.yml") }, modifier = Modifier.fillMaxWidth()) { Text("Último APK debug disponível") }
+                    Text("Abra a execução bem-sucedida mais recente e baixe o artefato kitt-agent-debug. O GitHub pode fornecer um ZIP com o APK.", fontSize = 11.sp)
+                    Text("Debug e estável podem ter assinaturas diferentes. Não há instalação automática, nem download com credenciais do agente.", fontSize = 11.sp)
                 }
             }
         }, confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } })
