@@ -32,7 +32,7 @@ jobs:
         run: python -m compileall -q app/src/main/python host tests
       - name: Verify provider routing against pinned KITT catalog
         run: |
-          python -m pip install "kitt-agent-cli @ git+https://github.com/rfdetoni/kitt-agent-cli.git@6406ee7fccf7fb75f675fbf432dcb67409dfa148"
+          python -m pip install "kitt-agent-cli @ git+https://github.com/rfdetoni/kitt-agent-cli.git@fefa0ca4198b5b186c303bbed110757a5e631a9a"
           PYTHONPATH=app/src/main/python python -m unittest discover -s tests -p "test_*.py"
       - uses: android-actions/setup-android@v3
         with:

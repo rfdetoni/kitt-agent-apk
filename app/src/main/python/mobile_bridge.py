@@ -34,7 +34,7 @@ MOBILE_PLUGINS = frozenset({"kitt-project-intel", "kitt-dependency-audit", "kitt
 
 class Bridge:
     def __init__(self, root, provider, endpoint, model, secret, autonomy="supervised", plugins_json="[]"):
-        if autonomy not in {"read_only", "supervised"}:
+        if autonomy not in {"read_only", "supervised", "autonomous"}:
             raise ValueError("Invalid mobile autonomy")
         plugins = json.loads(plugins_json)
         if not isinstance(plugins, list) or len(plugins) > len(MOBILE_PLUGINS) or any(not isinstance(name, str) or name not in MOBILE_PLUGINS for name in plugins):

@@ -98,7 +98,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     private val approvedDiffs = mutableMapOf<String, PreviewDiff>()
     var recentDiffs by mutableStateOf<Map<String, PreviewDiff>>(emptyMap())
         private set
-    var autonomy by mutableStateOf(prefs.getString("mobile.autonomy", "supervised")?.takeIf { it in setOf("read_only", "supervised") } ?: "supervised")
+    var autonomy by mutableStateOf(prefs.getString("mobile.autonomy", "supervised")?.takeIf { it in setOf("read_only", "supervised", "autonomous") } ?: "supervised")
         private set
     var selectedPlugins by mutableStateOf(prefs.getStringSet("mobile.plugins", emptySet()).orEmpty().intersect(MobilePlugins.keys))
         private set
@@ -106,7 +106,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         private set
 
     fun setAutonomy(value: String) {
-        if (!canChangeProject || value !in setOf("read_only", "supervised")) return
+        if (!canChangeProject || value !in setOf("read_only", "supervised", "autonomous")) return
         prefs.edit().putString("mobile.autonomy", value).apply()
         autonomy = value
     }
@@ -123,8 +123,14 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             .mapNotNull { path -> json.optString(path).takeIf { it in setOf("A", "M", "V") }?.let { path to it } }.toMap()
     }
 
-    private fun recordVerifiedChange(path: String) {
-        val current = approvedChanges.remove(path) ?: "V"
+    private fun recordVerifiedChange(path: String, observedChange: String) {
+        val approved = approvedChanges.remove(path)
+        val current = when (observedChange) {
+            "created" -> "A"
+            "modified" -> "M"
+            "unchanged" -> "N"
+            else -> approved ?: "V"
+        }
         val diff = approvedDiffs.remove(path)
         recentDiffs = if (diff == null) recentDiffs - path else
             ((recentDiffs - path) + (path to diff)).entries.toList().takeLast(8).associate { it.toPair() }
@@ -935,7 +941,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                             val bytes = receipt.optLong("bytes", -1L)
                             if (path.isNotBlank() && bytes in 0L..WorkspaceFiles.MAX_BYTES.toLong()) {
                                 verifiedFiles = verifiedFiles.filterNot { it.path == path } + VerifiedFile(path, bytes)
-                                if (WorkspaceFiles.validWorkspacePath(path)) recordVerifiedChange(path)
+                                if (WorkspaceFiles.validWorkspacePath(path)) recordVerifiedChange(path, receipt.optString("change"))
                                 add("status", "Arquivo gravado e verificado: $path ($bytes bytes)")
                             }
                         } else {

@@ -35,6 +35,12 @@ internal fun AgentSettingsDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
         }
     }
     var tab by remember { mutableStateOf(0) }
+    var confirmAutonomy by remember { mutableStateOf(false) }
+    if (confirmAutonomy) AlertDialog(onDismissRequest = { confirmAutonomy = false },
+        title = { Text("Permissão total no projeto?") },
+        text = { Text("O agente poderá criar e substituir arquivos do workspace privado sem confirmação individual. A publicação na pasta original continua supervisionada. O acesso ao restante do Android permanece bloqueado.") },
+        confirmButton = { TextButton(onClick = { agent.setAutonomy("autonomous"); confirmAutonomy = false }, enabled = editable) { Text("Ativar permissão total") } },
+        dismissButton = { TextButton(onClick = { confirmAutonomy = false }) { Text("Cancelar") } })
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Configurações do agente", fontSize = 17.sp) },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
@@ -46,18 +52,22 @@ internal fun AgentSettingsDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
                 if (agent.remoteAgent) Text("Configurações locais; o agente remoto é controlado pelo host.", fontSize = 12.sp)
                 if (!editable) Text("Desconecte para modificar configurações.", fontSize = 12.sp)
                 if (tab == 0) {
-                    for ((mode, title) in listOf("read_only" to "Somente leitura", "supervised" to "Supervisionado")) {
+                    for ((mode, title) in listOf("read_only" to "Somente leitura", "supervised" to "Supervisionado", "autonomous" to "Permissão total")) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = agent.autonomy == mode, onClick = { agent.setAutonomy(mode) }, enabled = editable)
+                            RadioButton(selected = agent.autonomy == mode, onClick = { if (mode == "autonomous" && agent.autonomy != mode) confirmAutonomy = true else agent.setAutonomy(mode) }, enabled = editable)
                             Column {
                                 Text(title, fontSize = 14.sp)
-                                Text(if (mode == "read_only") "Recusa gravações." else "Cada gravação exige aprovação.",
+                                Text(when (mode) {
+                                    "read_only" -> "Recusa gravações."
+                                    "autonomous" -> "Cria e modifica arquivos sem aprovação individual."
+                                    else -> "Cada gravação exige aprovação."
+                                },
                                     fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                     HorizontalDivider()
-                    Text("O perfil Android não autoriza comandos de shell, gravações automáticas ou servidores MCP remotos.", fontSize = 12.sp)
+                    Text("Permissão total vale para os arquivos autorizados do projeto. Shell, servidores MCP remotos e publicação externa automática continuam bloqueados.", fontSize = 12.sp)
                 } else if (tab == 1) {
                     Text("Plug-ins internos permitidos · aplicados na próxima conexão. Não ampliam a superfície de ferramentas do agente.", fontSize = 12.sp)
                     for ((name, label) in MobilePlugins) {

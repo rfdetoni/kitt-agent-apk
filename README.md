@@ -7,7 +7,7 @@ Install JDK 17, Gradle 8.13, Python 3.14, Android SDK platform 36 and build tool
 
     gradle --no-daemon :app:assembleDebug :app:lintDebug
 
-The APK is app/build/outputs/apk/debug/app-debug.apk. GitHub Actions uploads a debug-signed artifact; no release signing key is required. The Agent is pinned at 6406ee7fccf7fb75f675fbf432dcb67409dfa148 and brings its pinned Protocol dependency. No root, Termux, Node, Chromium, Assistant or Reverse Proxy is bundled.
+The APK is app/build/outputs/apk/debug/app-debug.apk. GitHub Actions uploads a debug-signed artifact; no release signing key is required. The Agent is pinned at fefa0ca4198b5b186c303bbed110757a5e631a9a and brings its pinned Protocol dependency. No root, Termux, Node, Chromium, Assistant or Reverse Proxy is bundled.
 
 ## Use
 Enter a user-authorized HTTPS OpenAI-compatible API base URL, model identifier, and optional API key. The key lives only in the current session; endpoint and model are saved in private preferences. Session history is managed by KITT and resumed through ACP. The first build targets private-workspace read-only use, rejects approvals and does not claim desktop sandbox equivalence. No cleartext endpoints, broad storage permission, automatic background execution or arbitrary shell access are offered.
@@ -95,3 +95,6 @@ The settings Downloads tab opens the private GitHub repository in the system bro
 
 ### Publish a stable APK (manual only)
 On main, configure repository Actions secrets `ANDROID_RELEASE_KEYSTORE_BASE64` (base64 of the existing release keystore), `ANDROID_RELEASE_STORE_PASSWORD`, `ANDROID_RELEASE_KEY_ALIAS` and `ANDROID_RELEASE_KEY_PASSWORD`. Keep the same signing key for future upgrades and increment versionCode before release. Dispatch `Publish stable APK` from main after reviewing/testing the commit. It builds the release variant, zipaligns and signs it, verifies the signature and publishes `kitt-agent-stable.apk` and its SHA-256 as a versioned GitHub release. An existing release tag is refused, not overwritten. No workflow is dispatched by this change. Stable/debug signatures may differ; installing over an incompatible signature requires uninstalling and may delete app data. Back up projects first.
+
+### Full workspace autonomy
+Settings → Autonomy → Permissão total enables automatic ordinary workspace writes after explicit operator opt-in and reconnect. The runtime retains path, capability, risk and budget checks; approvals required by exceptional security gates are not automatically granted. The Android sandbox, hidden-file restrictions, external SAF publication consent and remote MCP restrictions are unchanged. Verified host receipts classify automatic file creations and modifications in the file tree. Automatic writes do not have the preapproval diff available in supervised mode. No new dependency or CI execution.
