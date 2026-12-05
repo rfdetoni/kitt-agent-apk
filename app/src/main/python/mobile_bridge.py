@@ -136,7 +136,7 @@ class Bridge:
         self.phase = "configurando segurança e histórico"
         AutonomyStore(str(workspace)).set_preset("supervised")
         config = RuntimeConfig(
-            workspace_file_tools_only=True, economy_mode=True, architect_enabled=False,
+            workspace_file_tools_only=True, economy_mode=True, architect_enabled=False, mcp_eager_connect=False,
             max_context_retrieval_tokens=1536,
             daemon_enabled=False, daemon_auto_start=False,
             scheduler_enabled=False, wake_scheduler_enabled=False,

@@ -10,6 +10,7 @@ import java.nio.charset.CodingErrorAction
 import java.nio.file.Files
 
 data class ImportedFile(val name: String, val bytes: Long)
+data class WorkspaceEntry(val path: String, val directory: Boolean, val bytes: Long)
 
 internal class WorkspaceFiles(private val root: File) {
     companion object {
@@ -98,6 +99,22 @@ internal class WorkspaceFiles(private val root: File) {
 
     fun remove(name: String) {
         check(checkedFile(name).delete()) { "Não foi possível remover a cópia." }
+    }
+
+    /** Bounded one-directory listing; no recursive traversal or symlink following. */
+    fun browse(path: String): List<WorkspaceEntry> {
+        require(path.isEmpty() || validWorkspacePath(path))
+        val base = root.canonicalFile
+        val directory = if (path.isEmpty()) base else base.resolve(path)
+        require(directory.isDirectory && directory.canonicalFile == directory.absoluteFile &&
+            directory.toPath().startsWith(base.toPath())) { "Pasta inválida." }
+        return directory.listFiles().orEmpty().asSequence()
+            .filter { !it.name.startsWith(".") && it.canonicalFile == it.absoluteFile &&
+                validWorkspacePath(it.name) && (it.isDirectory || it.isFile) }
+            .take(512)
+            .map { WorkspaceEntry(if (path.isEmpty()) it.name else "$path/${it.name}", it.isDirectory, if (it.isDirectory) 0 else it.length()) }
+            .sortedWith(compareBy<WorkspaceEntry> { !it.directory }.thenBy { it.path.lowercase() })
+            .toList()
     }
 
     fun readWorkspaceFile(path: String): ByteArray {

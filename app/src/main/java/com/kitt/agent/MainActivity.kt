@@ -83,6 +83,17 @@ private fun AgentScreen(agent: AgentViewModel) {
     var showProjects by remember { mutableStateOf(false) }
     var showGraph by remember { mutableStateOf(false) }
     var showCatalog by remember { mutableStateOf(false) }
+    var showWorkspace by remember { mutableStateOf(false) }
+    var showUsage by remember { mutableStateOf(false) }
+    if (showWorkspace && !agent.remoteAgent) WorkspaceBrowser(agent) { showWorkspace = false }
+    if (showUsage) AlertDialog(onDismissRequest = { showUsage = false }, title = { Text("Consumo do projeto") },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Requests: " + agent.usage.requests)
+            Text("Tokens de entrada: " + agent.usage.input)
+            Text("Tokens de saída: " + agent.usage.output)
+            Text("Tools: " + agent.usage.tools + " · Turnos reportados: " + agent.usage.turns)
+            Text("Contadores locais: uso informado pelo provedor quando disponível, estimado nos demais casos. Não representam faturamento.", color = Muted, fontSize = 11.sp)
+        } }, confirmButton = { TextButton(onClick = { showUsage = false }) { Text("Fechar") } })
     if (showCatalog && agent.connected && !agent.remoteAgent) CapabilityCatalogDialog(agent, onSelect = { command -> input = command; showCatalog = false }) { showCatalog = false }
     if (showGraph && agent.connected && !agent.remoteAgent) KnowledgeGraphDialog(agent) { showGraph = false }
     var createProject by remember { mutableStateOf(false) }
@@ -195,9 +206,17 @@ private fun AgentScreen(agent: AgentViewModel) {
             } else if (agent.starting) TextButton(onClick = agent::disconnect) { Text("Cancelar") }
         }
         if (!agent.remoteAgent) {
-            TextButton(onClick = { showProjects = true }, enabled = !agent.starting,
-                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
-                Text("▸ " + agent.activeProject.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showProjects = true }, enabled = !agent.starting,
+                    modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
+                    Text("▸ " + agent.activeProject.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                TextButton(onClick = { showWorkspace = true; agent.browseWorkspace() },
+                    enabled = !agent.busy && !agent.graphBusy && !agent.starting && !agent.importing,
+                    contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Arquivos", fontSize = 12.sp) }
+                TextButton(onClick = { showUsage = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text("Uso", fontSize = 12.sp)
+                }
             }
             if (!agent.connected && agent.projectStatus.isNotBlank())
                 Text(agent.projectStatus, color = Muted, fontSize = 11.sp)
@@ -604,4 +623,35 @@ private fun CapabilityCatalogDialog(agent: AgentViewModel, onSelect: (String) ->
             }
         }, confirmButton = { TextButton(onClick = { browse() }, enabled = !agent.graphBusy) { Text("Buscar") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Fechar") } })
+}
+
+
+@Composable
+private fun WorkspaceBrowser(agent: AgentViewModel, onDismiss: () -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Arquivos do projeto") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("/" + agent.browsePath, color = Muted, fontSize = 12.sp)
+                if (agent.browsePath.isNotEmpty()) TextButton(enabled = !agent.browseBusy, onClick = {
+                    agent.browseWorkspace(agent.browsePath.substringBeforeLast('/', ""))
+                }) { Text("↑ Pasta anterior") }
+                if (agent.browseBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (agent.browseError.isNotBlank()) Text(agent.browseError, color = MaterialTheme.colorScheme.error)
+                LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                    items(agent.workspaceEntries, key = { it.path }) { entry ->
+                        TextButton(enabled = !agent.browseBusy && !agent.busy,
+                            onClick = {
+                                if (entry.directory) agent.browseWorkspace(entry.path)
+                                else { onDismiss(); agent.previewWorkspace(entry.path) }
+                            }, modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)) {
+                            Text((if (entry.directory) "▸ " else "· ") + entry.path.substringAfterLast('/'),
+                                modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 13.sp)
+                            if (!entry.directory) Text("${entry.bytes} B", color = Muted, fontSize = 11.sp)
+                        }
+                    }
+                }
+                Text("Até 512 entradas visíveis por pasta.", fontSize = 11.sp, color = Muted)
+            }
+        }, confirmButton = { TextButton(onClick = onDismiss) { Text("Fechar") } })
 }

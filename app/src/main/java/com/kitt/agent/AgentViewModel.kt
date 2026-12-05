@@ -35,7 +35,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var projectStatus by mutableStateOf("")
         private set
-    val canChangeProject: Boolean get() = !connected && !starting && !importing && !signingIn && !discovering
+    val canChangeProject: Boolean get() = !connected && !starting && !importing && !signingIn && !discovering && !browseBusy
     private val workspaceFiles get() = WorkspaceFiles(projectStore.root(activeProject).resolve("workspace"))
     private val sessionPrefKey get() = "session." + activeProject.id
     var slashOptions by mutableStateOf(listOf<SlashOption>())
@@ -77,6 +77,16 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var activeSecret = ""
     var pendingFileApproval by mutableStateOf<FileApproval?>(null)
+        private set
+    var usage by mutableStateOf(ProjectUsage())
+        private set
+    var workspaceEntries by mutableStateOf(listOf<WorkspaceEntry>())
+        private set
+    var browsePath by mutableStateOf("")
+        private set
+    var browseBusy by mutableStateOf(false)
+        private set
+    var browseError by mutableStateOf("")
         private set
     var verifiedFiles by mutableStateOf(listOf<VerifiedFile>())
         private set
@@ -138,6 +148,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        usage = ProjectUsage.load(prefs, activeProject.id)
         viewModelScope.launch {
             try {
                 val raw = withContext(Dispatchers.IO) {
@@ -168,6 +179,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun activateProject(project: Project) {
         activeProject = project
+        usage = ProjectUsage.load(prefs, project.id)
+        workspaceEntries = emptyList()
+        browsePath = ""
+        browseError = ""
         projects = projectStore.list()
         verifiedFiles = emptyList()
         messages = emptyList()
@@ -275,6 +290,39 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closePreview() { preview = null }
+
+    fun browseWorkspace(path: String = "") {
+        if (busy || graphBusy || importing || browseBusy || remoteAgent) return
+        browseBusy = true
+        browseError = ""
+        val selected = activeProject
+        val files = workspaceFiles
+        viewModelScope.launch {
+            try {
+                val entries = withContext(Dispatchers.IO) { files.browse(path) }
+                if (selected == activeProject) {
+                    browsePath = path
+                    workspaceEntries = entries
+                }
+            } catch (e: Exception) {
+                browseError = "Não foi possível abrir a pasta."
+            } finally { browseBusy = false }
+        }
+    }
+
+    fun previewWorkspace(path: String) {
+        if (busy || importing || browseBusy || remoteAgent) return
+        val selected = activeProject
+        val files = workspaceFiles
+        viewModelScope.launch {
+            try {
+                val content = withContext(Dispatchers.IO) { files.readWorkspaceFile(path).toString(Charsets.UTF_8) }
+                if (selected == activeProject) preview = path to content
+            } catch (e: Exception) {
+                failure("Arquivo não disponível para visualização de texto.", "Workspace", e)
+            }
+        }
+    }
 
     fun previewVerifiedFile(path: String) {
         if (verifiedFiles.none { it.path == path }) return
@@ -849,6 +897,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             pendingFileApproval = null
             busy = false
             activePromptId = null
+            if (!remoteAgent && error == null) result.optJSONObject("_meta")?.optJSONObject("kittUsage")?.let { observed ->
+                usage = usage.record(prefs, activeProject.id, observed)
+            }
             if (error != null) {
                 failure("Erro na resposta do agente: " + error.optInt("code"), "Prompt ACP",
                     "JSON-RPC ${error.optInt("code")}: ${error.optString("message")}")
@@ -875,7 +926,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     fun send(text: String) {
         val id = session ?: return
-        if (!connected || busy || graphBusy || importing || text.isBlank() || text.toByteArray().size > 65536) return
+        if (!connected || busy || graphBusy || importing || browseBusy || text.isBlank() || text.toByteArray().size > 65536) return
         busy = true
         toolRows.clear()
         clearDiagnostic()

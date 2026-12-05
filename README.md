@@ -67,3 +67,6 @@ The project graph uses the KITT SQLite index through a local ACP extension (Graf
 
 ### 0.6.1 — MCPFS-inspired capability catalog
 Open Catálogo or /catalog to list and search local tools and trusted skills, inspect skill bodies and select them for a prompt. Queries reuse the existing ACP local transport and never invoke a provider. Catalog metadata comes from the shared CLI implementation; mobile only exposes its allowed local capabilities. Independent file reads can be batched up to four per tool call without an extra worker pool. No FUSE or new packages. Remote MCP invocation, remote skill sync and resource caching remain outside the restricted Android profile.
+
+### 0.6.2 — staged development (CI intentionally skipped)
+Includes bounded MCP resource/skill caches and startup changes from the pinned shared runtime, ACP approval producer drain, verified-write index invalidation, local per-project usage counters and bounded workspace directory navigation. Usage counts are not billing measurements: only reported terminal turns are counted, and token accounting may be estimated. Workspace browsing does not follow symlinks or expose hidden files. External folders remain private snapshots; safe synchronization and multi-write continuation remain pending. No APK artifact built for this version.
