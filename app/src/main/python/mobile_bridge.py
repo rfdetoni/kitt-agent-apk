@@ -158,11 +158,14 @@ class Bridge:
                 "repo.read": ("Ler arquivo", "Leia o arquivo do workspace: "),
                 "repo.write_file": ("Gravar arquivo com aprovação", "Crie ou edite no workspace o arquivo: "),
                 "repo.graph": ("Consultar dependências com o agente", "Use repo.graph para analisar: "),
+                "repo.batch_read": ("Ler vários arquivos", "Leia em lote os seguintes arquivos: "),
+                "vfs.catalog": ("Explorar catálogo local", "/catalog "),
             }
             options = [{"command": "/tool:" + operation,
                         "description": tool_help[operation][0],
                         "insertion": tool_help[operation][1]} for operation in OPERATIONS]
             options.insert(0, {"command": "/graph", "description": "Grafo local sem tokens", "insertion": "/graph "})
+            options.insert(0, {"command": "/catalog", "description": "Explorar ferramentas e skills sem tokens", "insertion": "/catalog "})
             for skill in runtime.skills.list_skills()[:100]:
                 if skill.trusted:
                     options.append({"command": "/skill:" + skill.name,

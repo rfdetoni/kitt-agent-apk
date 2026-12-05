@@ -109,6 +109,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     private var promptId = 10
     private var activePromptId: Int? = null
     private var graphRequestId: Int? = null
+    private var catalogRequest = false
+    var catalogResult by mutableStateOf<JSONObject?>(null)
+        private set
     var graphBusy by mutableStateOf(false)
         private set
     var graphResult by mutableStateOf<JSONObject?>(null)
@@ -624,6 +627,8 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 graphRequestId = null
                 graphBusy = false
                 clearGraph()
+                catalogResult = null
+                catalogRequest = false
                 if (status == "Encerrando...") status = "Desconectado"
             }
         }
@@ -681,10 +686,37 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         graphError = ""
     }
 
+    fun clearCatalog() { catalogResult = null; graphError = "" }
+
+    fun queryCatalog(query: String = "", prefix: String = "kitt://", paths: List<String> = emptyList(), offset: Int = 0) {
+        val sid = session ?: return
+        if (!connected || remoteAgent || busy || graphBusy || importing) return
+        graphBusy = true
+        catalogRequest = true
+        graphError = ""
+        val id = ++promptId
+        graphRequestId = id
+        val args = JSONObject().put("action", if (paths.isNotEmpty()) "read" else if (query.isBlank()) "list" else "search")
+            .put("prefix", prefix).put("query", query.take(256)).put("offset", offset).put("limit", 20)
+        if (paths.isNotEmpty()) args.put("paths", JSONArray(paths))
+        viewModelScope.launch {
+            try {
+                request(id, "kitt/vfs", JSONObject().put("sessionId", sid).put("query", args))
+            } catch (e: Exception) {
+                graphRequestId = null
+                graphBusy = false
+                catalogRequest = false
+                graphError = "Falha ao consultar catálogo local."
+                failure(graphError, "Catálogo", e)
+            }
+        }
+    }
+
     fun queryGraph(action: String, query: String, target: String, hops: Int) {
         val sid = session ?: return
         if (!connected || remoteAgent || busy || graphBusy || importing) return
         graphBusy = true
+        catalogRequest = false
         clearGraph()
         val id = ++promptId
         graphRequestId = id
@@ -775,8 +807,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         if (id == graphRequestId) {
             graphRequestId = null
             graphBusy = false
-            if (error == null) graphResult = result
-            else graphError = Diagnostics.redact(error.optString("message"), listOf(activeSecret, key))
+            if (error == null) {
+                if (catalogRequest) catalogResult = result else graphResult = result
+            } else graphError = Diagnostics.redact(error.optString("message"), listOf(activeSecret, key))
+            catalogRequest = false
             return
         }
         if (id == 1 && error == null) {

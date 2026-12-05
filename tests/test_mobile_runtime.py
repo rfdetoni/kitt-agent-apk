@@ -34,6 +34,11 @@ try:
     assert runtime.compaction.summarizer is None
     assert not runtime.processor.enable_context_summary
     assert runtime.registry.repository_index.query_graph({'action':'stats'})['action'] == 'stats'
+    from kitt.runtime.virtual_catalog import query_catalog
+    from kitt.security.workspace_file_surface import OPERATIONS
+    result = query_catalog(runtime.registry, {'action':'list'}, capabilities=set(), operations=OPERATIONS)
+    assert result['invocations'] == 0
+    assert any(x['path']=='kitt://tools/builtin/vfs.catalog' for x in result['entries'])
     assert not runtime.children.enabled
     assert runtime.children.max_children == 0
     assert runtime.registry.policy.evaluate_tool('write_file', {'path':'index.html','content':'ok'}) == 'ASK'

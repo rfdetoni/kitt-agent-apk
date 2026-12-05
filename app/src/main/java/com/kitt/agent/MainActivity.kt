@@ -1,6 +1,8 @@
 package com.kitt.agent
 
 import android.os.Bundle
+import org.json.JSONArray
+import org.json.JSONObject
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.ui.platform.LocalContext
@@ -80,6 +82,8 @@ private fun AgentScreen(agent: AgentViewModel) {
     var showModelPicker by remember { mutableStateOf(false) }
     var showProjects by remember { mutableStateOf(false) }
     var showGraph by remember { mutableStateOf(false) }
+    var showCatalog by remember { mutableStateOf(false) }
+    if (showCatalog && agent.connected && !agent.remoteAgent) CapabilityCatalogDialog(agent, onSelect = { command -> input = command; showCatalog = false }) { showCatalog = false }
     if (showGraph && agent.connected && !agent.remoteAgent) KnowledgeGraphDialog(agent) { showGraph = false }
     var createProject by remember { mutableStateOf(false) }
     var projectName by remember { mutableStateOf("") }
@@ -353,6 +357,8 @@ private fun AgentScreen(agent: AgentViewModel) {
                 var modeMenu by remember { mutableStateOf(false) }
                 val modeLabels = mapOf("auto" to "Agente", "code" to "Editar arquivos", "ask" to "Perguntar")
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showCatalog = true; agent.clearCatalog(); agent.queryCatalog() }, enabled = !agent.busy && !agent.graphBusy,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("Catálogo", fontSize = 12.sp) }
                     TextButton(onClick = { showGraph = true; agent.clearGraph() }, enabled = !agent.busy && !agent.graphBusy,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) { Text("Grafo", fontSize = 12.sp) }
                     Box {
@@ -380,7 +386,8 @@ private fun AgentScreen(agent: AgentViewModel) {
                         if (matches.isEmpty()) item { Text("Nenhum comando disponível.", color = Muted, modifier = Modifier.padding(8.dp)) }
                         items(matches, key = { it.command }) { option ->
                             TextButton(onClick = {
-                                if (option.command == "/graph") { input = ""; agent.clearGraph(); showGraph = true }
+                                if (option.command == "/catalog" || option.command == "/tool:vfs.catalog") { input = ""; agent.clearCatalog(); showCatalog = true; agent.queryCatalog() }
+                                else if (option.command == "/graph") { input = ""; agent.clearGraph(); showGraph = true }
                                 else input = option.insertion
                             }, modifier = Modifier.fillMaxWidth(),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
@@ -528,4 +535,73 @@ private fun KnowledgeGraphDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
                 enabled = !agent.graphBusy && !agent.busy && (!needsQuery || query.isNotBlank()) &&
                     (action != "path" || target.isNotBlank())) { Text("Consultar") }
         }, dismissButton = { TextButton(onClick = onDismiss) { Text("Fechar") } })
+}
+
+
+@Composable
+private fun CapabilityCatalogDialog(agent: AgentViewModel, onSelect: (String) -> Unit, onDismiss: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    var prefix by remember { mutableStateOf("kitt://") }
+    var offset by remember { mutableStateOf(0) }
+    var detail by remember { mutableStateOf(false) }
+    fun browse(next: Int = 0) {
+        detail = false
+        offset = next
+        agent.queryCatalog(query, prefix, offset = next)
+    }
+    AlertDialog(onDismissRequest = onDismiss, title = { Text("Catálogo KITT") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Local · sem chamadas à LLM", color = Muted, fontSize = 12.sp)
+                OutlinedTextField(query, { query = it.take(256) }, label = { Text("Pesquisar") },
+                    singleLine = true, enabled = !agent.graphBusy, modifier = Modifier.fillMaxWidth())
+                Row {
+                    TextButton(onClick = { prefix = "kitt://"; browse() }, enabled = !agent.graphBusy) { Text("Tudo") }
+                    TextButton(onClick = { prefix = "kitt://tools/"; browse() }, enabled = !agent.graphBusy) { Text("Tools") }
+                    TextButton(onClick = { prefix = "kitt://skills/"; browse() }, enabled = !agent.graphBusy) { Text("Skills") }
+                }
+                if (agent.graphBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (agent.graphError.isNotBlank()) Text(agent.graphError, color = MaterialTheme.colorScheme.error)
+                agent.catalogResult?.let { result ->
+                    val entries = result.optJSONArray("entries") ?: JSONArray()
+                    val next = result.optInt("next_offset", -1)
+                    Column(Modifier.heightIn(max = 330.dp).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (entries.length() == 0) Text("Nenhum item encontrado.", color = Muted)
+                        for (i in 0 until entries.length()) {
+                            val entry = entries.optJSONObject(i) ?: continue
+                            val path = entry.optString("path")
+                            val kind = entry.optString("kind")
+                            val body = entry.opt("body")
+                            Text(path.removePrefix("kitt://"), color = Foreground, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text(entry.optString("description"), color = Muted, fontSize = 11.sp)
+                            if (entry.has("error")) Text(entry.optString("error"), color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                            if (detail) {
+                                if (body != null && body != JSONObject.NULL) SelectionContainer {
+                                    Text(body.toString(), color = Foreground, fontSize = 12.sp)
+                                }
+                                if (entry.has("sha256")) Text("SHA-256: " + entry.optString("sha256"), fontSize = 10.sp, color = Muted)
+                            }
+                            Row {
+                                if (!detail && kind == "skill") TextButton(enabled = !agent.graphBusy,
+                                    onClick = { detail = true; agent.queryCatalog(paths = listOf(path)) }) { Text("Ler") }
+                                if (kind == "skill") TextButton(enabled = !agent.graphBusy, onClick = {
+                                    val name = path.removePrefix("kitt://skills/").removeSuffix("/SKILL.md")
+                                    onSelect("/skill:$name ")
+                                }) { Text("Usar") }
+                                if (kind == "operation") TextButton(enabled = !agent.graphBusy, onClick = {
+                                    val op = entry.optString("operation")
+                                    val option = agent.slashOptions.firstOrNull { it.command == "/tool:$op" }
+                                    if (option != null && op != "vfs.catalog") onSelect(option.insertion)
+                                }) { Text("Selecionar") }
+                            }
+                            HorizontalDivider()
+                        }
+                        if (!detail && next >= 0) TextButton(onClick = { browse(next) }, enabled = !agent.graphBusy) { Text("Próxima página") }
+                        if (detail) TextButton(onClick = { browse(offset) }, enabled = !agent.graphBusy) { Text("Voltar") }
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = { browse() }, enabled = !agent.graphBusy) { Text("Buscar") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Fechar") } })
 }
