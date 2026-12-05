@@ -104,3 +104,5 @@ The runtime bridge waits for the first event for at most 250 ms and drains up to
 
 ### 0.6.3 lightweight Android distribution
 Builds now package a single ABI, ARM64 by default. For an x86_64 emulator use `gradle -PkittAbi=x86_64 :app:assembleDebug`. This avoids shipping two native Python runtimes in one APK. The debug workflow accepts the ABI as a manual input and includes it in the artifact name. Version code 16/version 0.6.3; no build has yet run. The project tree is the single file browser, with recent verified changes visible during turns; folder metadata refreshes after a turn or on demand. Manual model IDs allow direct connection without an extra list-models request (except account-plan mode, which still requires discovery). Ambiguous SAF document names are skipped on import and auto-renamed folders fail closed during publication.
+
+Transport regression tests cover the new batched protocol, FIFO order, frame count limits and idle waits. Source-level checks are not a substitute for the Android build and device profiling.

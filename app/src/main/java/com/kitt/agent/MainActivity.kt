@@ -214,7 +214,7 @@ private fun AgentScreen(agent: AgentViewModel) {
     }
     LaunchedEffect(messages.lastOrNull()?.id, messages.lastOrNull()?.text?.length, followTail) {
         if (messages.isNotEmpty() && followTail && !dragged) {
-            list.scrollToItem(list.layoutInfo.totalItemsCount.minus(1).coerceAtLeast(0))
+            list.scrollToItem(messages.lastIndex + if (agent.omittedMessages > 0) 1 else 0)
             val layout = list.layoutInfo
             layout.visibleItemsInfo.lastOrNull()?.let { item ->
                 list.scrollBy((item.offset + item.size - layout.viewportEndOffset).coerceAtLeast(0).toFloat())
@@ -418,7 +418,9 @@ private fun AgentScreen(agent: AgentViewModel) {
                     }
                 }
             }
-            val slashQuery = input.takeIf { it.startsWith("/") && !it.contains(' ') && !it.contains('\n') }
+            }
+            val slashQuery = input.takeIf { !agent.remoteAgent && it.startsWith("/") && !it.contains(' ') && !it.contains('\n') }
+            val inputFits = remember(input) { input.length <= 65536 && input.toByteArray().size <= 65536 }
             val matches = remember(slashQuery, agent.slashOptions) {
                 if (slashQuery != null) agent.slashOptions.filter {
                     it.command.contains(slashQuery.drop(1), ignoreCase = true) ||
@@ -448,16 +450,16 @@ private fun AgentScreen(agent: AgentViewModel) {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (!agent.remoteAgent) TextButton(onClick = { input = "/" }, enabled = !agent.busy,
                     contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.width(40.dp)) { Text("/") }
-                OutlinedTextField(input, { input = it }, modifier = Modifier.weight(1f),
+                OutlinedTextField(input, { input = it.take(65536) }, modifier = Modifier.weight(1f),
                     placeholder = { Text(when (agent.turnMode) {
                         "code" -> "O que deseja criar ou editar?"
                         "ask" -> "Faça uma pergunta"
                         else -> "Mensagem ou /"
-                    }) }, maxLines = 4, shape = RoundedCornerShape(10.dp))
+                    }) }, maxLines = 4, isError = !inputFits, shape = RoundedCornerShape(8.dp))
                 Spacer(Modifier.width(8.dp))
                 if (agent.busy) OutlinedButton(agent::cancel) { Text("Parar") }
                 else Button(onClick = { if (agent.send(input)) { input = ""; followTail = true } },
-                    enabled = input.isNotBlank() && slashQuery == null && !agent.importing && !agent.graphBusy && !agent.browseBusy && input.toByteArray().size <= 65536,
+                    enabled = input.isNotBlank() && slashQuery == null && !agent.importing && !agent.graphBusy && !agent.browseBusy && inputFits,
                     shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text("Enviar") }
             }
         }

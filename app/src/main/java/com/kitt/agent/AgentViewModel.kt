@@ -134,12 +134,12 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val diff = approvedDiffs.remove(path)
         recentDiffs = if (diff == null) recentDiffs - path else
             ((recentDiffs - path) + (path to diff)).entries.toList().takeLast(8).associate { it.toPair() }
+        treeDirty = true
         val previous = fileChanges[path]
         val mark = if (previous == "A") "A" else if (current == "N") previous ?: return
             else if (current == "V" && previous != null) previous else current
         fileChanges = ((fileChanges - path) + (path to mark)).entries.toList().takeLast(512).associate { it.toPair() }
         changesDirty = true
-        treeDirty = true
     }
 
     private fun persistChanges() {

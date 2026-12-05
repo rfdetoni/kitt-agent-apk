@@ -108,7 +108,8 @@ internal class WorkspaceFiles(private val root: File) {
         val directory = if (path.isEmpty()) base else base.resolve(path)
         require(directory.isDirectory && directory.canonicalFile == directory.absoluteFile &&
             directory.toPath().startsWith(base.toPath())) { "Pasta inválida." }
-        return directory.listFiles().orEmpty().asSequence()
+        val entries = directory.listFiles() ?: error("Não foi possível listar a pasta.")
+        return entries.asSequence()
             .filter { !it.name.startsWith(".") && it.canonicalFile == it.absoluteFile &&
                 validWorkspacePath(it.name) && (it.isDirectory || it.isFile) }
             .take(512)

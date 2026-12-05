@@ -95,7 +95,7 @@ internal fun AgentSettingsDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
                     TextButton(onClick = { openDownload("https://github.com/rfdetoni/kitt-agent-apk/releases") }, modifier = Modifier.fillMaxWidth()) { Text("Todas as releases") }
                     HorizontalDivider()
                     TextButton(onClick = { openDownload("https://github.com/rfdetoni/kitt-agent-apk/actions/workflows/android.yml") }, modifier = Modifier.fillMaxWidth()) { Text("Último APK debug disponível") }
-                    Text("Abra a execução bem-sucedida mais recente e baixe o artefato kitt-agent-debug. O GitHub pode fornecer um ZIP com o APK.", fontSize = 11.sp)
+                    Text("Abra a execução bem-sucedida mais recente e baixe o artefato kitt-agent-debug-arm64-v8a (ou x86_64 no emulador). O GitHub pode fornecer um ZIP com o APK.", fontSize = 11.sp)
                     Text("Debug e estável podem ter assinaturas diferentes. Não há instalação automática, nem download com credenciais do agente.", fontSize = 11.sp)
                 }
             }
