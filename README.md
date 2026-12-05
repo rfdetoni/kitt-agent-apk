@@ -108,3 +108,5 @@ Builds now package a single ABI, ARM64 by default. For an x86_64 emulator use `g
 Transport regression tests cover the new batched protocol, FIFO order, frame count limits and idle waits. Source-level checks are not a substitute for the Android build and device profiling.
 
 Plugin startup now consumes the Android selection directly as immutable runtime configuration. It no longer discovers the catalog twice or rewrites each plugin's persistent enable flag when connecting; only explicitly selected built-in read-only plugins may load.
+
+Current validation is tracked by commit in [Android APK runs](https://github.com/rfdetoni/kitt-agent-apk/actions/workflows/android.yml). Successful runs provide the debug APK for the selected ABI. Physical Android validation is pending.

@@ -2,10 +2,8 @@ name: Android APK
 on:
   push:
     branches: [main]
-    paths: ['app/**', 'host/**', '*.gradle.kts', 'gradle.properties', '.github/workflows/android.yml']
   pull_request:
     branches: [main]
-    paths: ['app/**', 'host/**', 'tests/**', '*.gradle.kts', 'gradle.properties', '.github/workflows/android.yml']
   workflow_dispatch:
     inputs:
       abi:
