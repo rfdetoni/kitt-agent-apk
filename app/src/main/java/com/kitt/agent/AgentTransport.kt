@@ -2,6 +2,7 @@ package com.kitt.agent
 
 import com.chaquo.python.PyObject
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.net.URL
@@ -12,14 +13,17 @@ import javax.net.ssl.HttpsURLConnection
 
 internal interface AgentTransport {
     fun send(frame: String)
-    fun poll(): String
+    fun pollBatch(): List<String>
     fun alive(): Boolean
     fun stop()
 }
 
 internal class PythonTransport(private val delegate: PyObject) : AgentTransport {
     override fun send(frame: String) { delegate.callAttr("send", frame) }
-    override fun poll(): String = delegate.callAttr("poll").toString()
+    override fun pollBatch(): List<String> {
+        val frames = JSONArray(delegate.callAttr("poll_batch").toString())
+        return List(frames.length()) { frames.getString(it) }
+    }
     override fun alive(): Boolean = delegate.callAttr("alive").toBoolean()
     override fun stop() { delegate.callAttr("stop") }
 }
@@ -45,7 +49,13 @@ internal class RemoteAcpTransport(endpoint: String, token: String) : AgentTransp
         check(input.offer(frame)) { "ACP queue full" }
     }
 
-    override fun poll(): String = output.poll().orEmpty()
+    override fun pollBatch(): List<String> {
+        val first = output.poll(250, TimeUnit.MILLISECONDS) ?: return emptyList()
+        val frames = ArrayList<String>(64)
+        frames.add(first)
+        output.drainTo(frames, 63)
+        return frames
+    }
     override fun alive(): Boolean = worker.isAlive
     override fun stop() { stopped.set(true) }
 
@@ -64,9 +74,9 @@ internal class RemoteAcpTransport(endpoint: String, token: String) : AgentTransp
             event(JSONObject().put("method", "mobile/ready").put("params",
                 JSONObject().put("cwd", opened.getString("cwd"))))
             while (!stopped.get()) {
-                repeat(16) {
-                    if (stopped.get()) return@repeat
-                    val next = input.poll() ?: return@repeat
+                for (i in 0 until 16) {
+                    if (stopped.get()) break
+                    val next = input.poll() ?: break
                     request("POST", activePath, token, next)
                 }
                 if (stopped.get()) break
@@ -74,6 +84,8 @@ internal class RemoteAcpTransport(endpoint: String, token: String) : AgentTransp
                 val frames = batch.getJSONArray("frames")
                 for (i in 0 until frames.length()) event(frames.getJSONObject(i))
                 if (!batch.getBoolean("alive")) break
+                // A gateway which returns immediately must not create a tight request loop.
+                if (frames.length() == 0 && input.isEmpty()) Thread.sleep(250)
             }
         } catch (e: Exception) {
             if (!stopped.get()) output.offer(JSONObject().put("method", "mobile/error")

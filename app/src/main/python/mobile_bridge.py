@@ -59,11 +59,23 @@ class Bridge:
             raise ValueError("Frame too large")
         self.input.frames.put_nowait(frame + "\n")
 
-    def poll(self):
+    def poll_batch(self):
+        """One bounded bridge crossing; wait without spinning when idle."""
+        frames = []
         try:
-            return self.events.get_nowait()
+            first = self.events.get(timeout=0.25)
         except queue.Empty:
-            return ""
+            return "[]"
+        frames.append(first)
+        size = len(first)
+        while len(frames) < 64 and size < 512 * 1024:
+            try:
+                frame = self.events.get_nowait()
+            except queue.Empty:
+                break
+            frames.append(frame)
+            size += len(frame)
+        return json.dumps(frames, ensure_ascii=False)
 
     def stop(self):
         if not self.closed.is_set():

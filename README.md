@@ -98,3 +98,6 @@ On main, configure repository Actions secrets `ANDROID_RELEASE_KEYSTORE_BASE64` 
 
 ### Full workspace autonomy
 Settings → Autonomy → Permissão total enables automatic ordinary workspace writes after explicit operator opt-in and reconnect. The runtime retains path, capability, risk and budget checks; approvals required by exceptional security gates are not automatically granted. The Android sandbox, hidden-file restrictions, external SAF publication consent and remote MCP restrictions are unchanged. Verified host receipts classify automatic file creations and modifications in the file tree. Automatic writes do not have the preapproval diff available in supervised mode. No new dependency or CI execution.
+
+### Mobile transport and transcript bounds
+The runtime bridge waits for the first event for at most 250 ms and drains up to 64 events per crossing; Kotlin merges adjacent text chunks before updating Compose and keeps a bounded visible transcript (160–192 rows, assistant chunks up to 32K characters). Runtime history is not deleted. Tool rows use stable IDs and verified writes finish their corresponding tool status. The remote gateway uses a small empty-response backoff. No compatibility shim for the previous single-event poll protocol. These are structural optimizations; measurements are pending.

@@ -4,6 +4,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -20,7 +21,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-data class ChatMessage(val role: String, val text: String)
+data class ChatMessage(val role: String, val text: String, val id: Long)
 data class FileApproval(val id: String, val path: String, val content: String, val diff: PreviewDiff? = null, val comparison: String = "Comparando com a cópia local…", val change: String = "V", val comparisonReady: Boolean = false)
 data class VerifiedFile(val path: String, val bytes: Long)
 data class SlashOption(val command: String, val description: String, val insertion: String)
@@ -69,7 +70,10 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     private var loginCancelled = false
     val hasCredential: Boolean get() = if (providerId == "chatgpt-account") accountReady else
         (provider?.requiresKey != true || key.isNotBlank())
-    var messages by mutableStateOf(listOf<ChatMessage>())
+    private val chatRows = mutableStateListOf<ChatMessage>()
+    val messages: List<ChatMessage> get() = chatRows
+    private var messageId = 0L
+    var omittedMessages by mutableStateOf(0)
         private set
     var status by mutableStateOf("Desconectado")
         private set
@@ -166,7 +170,11 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var bridge: AgentTransport? = null
     val remoteAgent: Boolean get() = providerId == "antigravity-acp"
-    private fun readyStatus() = if (remoteAgent) "Antigravity ACP • remoto" else "KITT local • escrita supervisionada"
+    private fun readyStatus() = if (remoteAgent) "Antigravity ACP · remoto" else when (autonomy) {
+        "read_only" -> "KITT local · somente leitura"
+        "autonomous" -> "KITT local · permissão total"
+        else -> "KITT local · supervisionado"
+    }
     private var reader: Job? = null
     private var session: String? = null
     private var cwd = ""
@@ -182,7 +190,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var graphError by mutableStateOf("")
         private set
-    private val toolRows = mutableMapOf<String, Pair<Int, String>>()
+    private val toolRows = mutableMapOf<String, Pair<Long, String>>()
     private var loading = false
     var imports by mutableStateOf(listOf<ImportedFile>())
         private set
@@ -245,7 +253,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         browseError = ""
         projects = projectStore.list()
         verifiedFiles = emptyList()
-        messages = emptyList()
+        clearMessages()
         preview = null
         exportBytes = null
         slashOptions = emptyList()
@@ -722,7 +730,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         clearDiagnostic()
         activeSecret = secret
         starting = true
-        messages = emptyList()
+        clearMessages()
         status = if (remoteAgent) "Conectando ao Antigravity..." else "Inicializando KITT..."
         reader = viewModelScope.launch {
             try {
@@ -749,19 +757,12 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     .putString("endpoint." + activeProject.id, selectedEndpoint)
                     .putString("model", selectedModel).apply()
                 while (isActive) {
-                    val batch = withContext(Dispatchers.IO) {
-                        buildList {
-                            repeat(64) {
-                                val line = active.poll()
-                                if (line.isEmpty()) return@buildList
-                                add(line)
-                            }
-                        }
+                    val (batch, alive) = withContext(Dispatchers.IO) {
+                        val frames = active.pollBatch().map { JSONObject(it) }
+                        frames to active.alive()
                     }
-                    batch.forEach { handle(JSONObject(it)) }
-                    val alive = withContext(Dispatchers.IO) { active.alive() }
+                    handleBatch(batch)
                     if (!alive && batch.isEmpty()) break
-                    delay(50)
                 }
                 if (!status.startsWith("Erro") && (connected || (starting && status in setOf("Inicializando KITT...", "Conectando ao Antigravity...")))) status = "Runtime encerrado."
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -800,7 +801,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun emit(frame: JSONObject) {
-        val active = bridge ?: return
+        val active = bridge ?: error("Runtime desconectado")
         withContext(Dispatchers.IO) { active.send(frame.toString()) }
     }
 
@@ -810,12 +811,76 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         emit(frame)
     }
 
+    private fun clearMessages() {
+        chatRows.clear()
+        toolRows.clear()
+        omittedMessages = 0
+    }
+
+    private fun appendMessage(role: String, text: String): Long {
+        val id = ++messageId
+        chatRows.add(ChatMessage(role, text, id))
+        // The runtime owns durable history. Bound only the visible transcript.
+        if (chatRows.size > 192) {
+            val remove = chatRows.size - 160
+            val oldest = chatRows[remove - 1].id
+            chatRows.subList(0, remove).clear()
+            omittedMessages += remove
+            toolRows.entries.removeAll { it.value.first <= oldest }
+        }
+        return id
+    }
+
     private fun add(role: String, text: String) {
         if (text.isEmpty()) return
-        val last = messages.lastOrNull()
-        if (last?.role == role && role != "status")
-            messages = messages.dropLast(1) + last.copy(text = last.text + text)
-        else messages = messages + ChatMessage(role, text)
+        // Keep Compose text layout bounded, including long model outputs.
+        var offset = 0
+        while (offset < text.length) {
+            val last = chatRows.lastOrNull()
+            val merge = last?.role == role && role != "status" && last.text.length < 32768
+            val room = if (merge) 32768 - last!!.text.length else 32768
+            var end = minOf(text.length, offset + room)
+            if (end < text.length && Character.isHighSurrogate(text[end - 1]) && Character.isLowSurrogate(text[end])) end--
+            if (end == offset) {
+                // Start a new row rather than split a surrogate pair.
+                appendMessage(role, text.substring(offset, offset + 2))
+                offset += 2
+                continue
+            }
+            val part = text.substring(offset, end)
+            if (merge) chatRows[chatRows.lastIndex] = last!!.copy(text = last.text + part)
+            else appendMessage(role, part)
+            offset = end
+        }
+    }
+
+    private suspend fun handleBatch(frames: List<JSONObject>) {
+        // Coalesce adjacent token chunks but never reorder a tool/approval/terminal event.
+        var role: String? = null
+        val text = StringBuilder()
+        fun flush() {
+            role?.let { add(it, text.toString()) }
+            role = null
+            text.setLength(0)
+        }
+        for (frame in frames) {
+            val update = if (frame.optString("method") == "session/update")
+                frame.optJSONObject("params")?.optJSONObject("update") else null
+            val chunkRole = when (update?.optString("sessionUpdate")) {
+                "agent_message_chunk" -> if (remoteAgent) "Antigravity" else "KITT"
+                "user_message_chunk" -> if (loading) "Você" else null
+                else -> null
+            }
+            if (chunkRole != null) {
+                if (role != chunkRole || text.length >= 32768) flush()
+                role = chunkRole
+                text.append(update?.optJSONObject("content")?.optString("text").orEmpty())
+            } else {
+                flush()
+                handle(frame)
+            }
+        }
+        flush()
     }
 
     private fun showTool(update: JSONObject, completed: Boolean) {
@@ -835,13 +900,12 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             "cancelled" -> "$name · cancelado"
             else -> "$name · em execução"
         }
-        val index = previous?.first
+        val index = previous?.first?.let { rowId -> chatRows.indexOfLast { it.id == rowId } } ?: -1
         if (completed && previous == null) return
-        if (index != null && messages.getOrNull(index)?.role == "status") {
-            messages = messages.toMutableList().also { it[index] = ChatMessage("status", label) }
+        if (index >= 0) {
+            chatRows[index] = chatRows[index].copy(text = label)
         } else {
-            toolRows[id] = messages.size to title
-            add("status", label)
+            toolRows[id] = appendMessage("status", label) to title
         }
         if (completed) toolRows.remove(id)
     }
@@ -936,16 +1000,15 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     "tool_call" -> showTool(update, false)
                     "tool_call_update" -> {
                         val receipt = update.optJSONObject("rawOutput")?.optJSONObject("workspace_write")
+                        showTool(update, true)
                         if (!remoteAgent && receipt?.optBoolean("verified") == true) {
                             val path = receipt.optString("path")
                             val bytes = receipt.optLong("bytes", -1L)
                             if (path.isNotBlank() && bytes in 0L..WorkspaceFiles.MAX_BYTES.toLong()) {
-                                verifiedFiles = verifiedFiles.filterNot { it.path == path } + VerifiedFile(path, bytes)
+                                verifiedFiles = (verifiedFiles.filterNot { it.path == path } + VerifiedFile(path, bytes)).takeLast(512)
                                 if (WorkspaceFiles.validWorkspacePath(path)) recordVerifiedChange(path, receipt.optString("change"))
                                 add("status", "Arquivo gravado e verificado: $path ($bytes bytes)")
                             }
-                        } else {
-                            showTool(update, true)
                         }
                     }
                 }
@@ -1012,7 +1075,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         } else if (id == 2) {
             if (error != null && loading) {
                 loading = false
-                messages = emptyList()
+                clearMessages()
                 prefs.edit().remove(sessionPrefKey).apply()
                 request(2, "session/new", JSONObject().put("cwd", cwd).put("mcpServers", JSONArray()))
                 return
@@ -1068,14 +1131,14 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun send(text: String) {
-        val id = session ?: return
-        if (!connected || busy || graphBusy || importing || browseBusy || text.isBlank() || text.toByteArray().size > 65536) return
+    fun send(text: String): Boolean {
+        val id = session ?: return false
+        if (!connected || busy || graphBusy || importing || browseBusy || text.isBlank() || text.toByteArray().size > 65536) return false
         busy = true
         toolRows.clear()
         clearDiagnostic()
         status = "Processando..."
-        messages = messages + ChatMessage("Você", text)
+        appendMessage("Você", text)
         val requestId = ++promptId
         activePromptId = requestId
         viewModelScope.launch {
@@ -1090,6 +1153,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 failure("Falha ao enviar.", "Envio ACP", e)
             }
         }
+        return true
     }
 
     fun cancel() {
@@ -1117,7 +1181,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             loading = false
             connected = false
             starting = true
-            messages = emptyList()
+            clearMessages()
             prefs.edit().remove(sessionPrefKey).apply()
             request(2, "session/new", JSONObject().put("cwd", cwd).put("mcpServers", JSONArray()))
         }

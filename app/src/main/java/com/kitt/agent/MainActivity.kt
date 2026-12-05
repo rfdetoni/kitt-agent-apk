@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -75,7 +76,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun AgentScreen(agent: AgentViewModel) {
     val context = LocalContext.current
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable(agent.activeProject.id) { mutableStateOf("") }
     val list = rememberLazyListState()
     val messages = agent.messages
     var showDiagnostic by remember { mutableStateOf(false) }
@@ -203,9 +204,13 @@ private fun AgentScreen(agent: AgentViewModel) {
                 } else TextButton(onClick = { copyReport(contents) }) { Text("Copiar") }
             }, dismissButton = { TextButton(onClick = agent::closePreview) { Text("Fechar") } })
     }
-    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
-        if (messages.isNotEmpty() && (!list.canScrollForward || agent.busy))
-            list.scrollToItem(messages.lastIndex)
+    var followTail by remember { mutableStateOf(true) }
+    LaunchedEffect(list.isScrollInProgress) {
+        if (!list.isScrollInProgress) followTail = !list.canScrollForward
+    }
+    LaunchedEffect(messages.lastOrNull()?.id, messages.lastOrNull()?.text?.length) {
+        if (messages.isNotEmpty() && followTail && !list.isScrollInProgress)
+            list.scrollToItem(messages.lastIndex, Int.MAX_VALUE / 4)
     }
     Column(Modifier.fillMaxSize().background(Background).systemBarsPadding().imePadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -358,7 +363,10 @@ private fun AgentScreen(agent: AgentViewModel) {
                     Text("Como posso ajudar?", fontSize = 16.sp, color = Foreground)
                     Text("O agente está conectado. Envie uma tarefa.", color = Muted)
                 }
-                itemsIndexed(messages) { index, message ->
+                if (agent.omittedMessages > 0) item(key = "older") {
+                    Text("Exibindo mensagens recentes · ${agent.omittedMessages} linhas anteriores fora da janela visual.", color = Muted, fontSize = 11.sp)
+                }
+                itemsIndexed(messages, key = { _, message -> message.id }) { index, message ->
                     if (message.role == "status") {
                         Text(message.text, color = Muted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp))
                     } else Column(Modifier.fillMaxWidth().background(if (message.role == "Você") Surface else Background, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 5.dp)) {
@@ -372,6 +380,7 @@ private fun AgentScreen(agent: AgentViewModel) {
                     }
                 }
             }
+            if (!followTail) TextButton(onClick = { followTail = true }, modifier = Modifier.align(Alignment.End)) { Text("Ir para o final") }
             if (!agent.remoteAgent && agent.verifiedFiles.isNotEmpty()) {
                 var showFiles by remember { mutableStateOf(false) }
                 TextButton(onClick = { showFiles = true }) {
@@ -411,7 +420,6 @@ private fun AgentScreen(agent: AgentViewModel) {
                     }
                 }
             }
-            }
             val slashQuery = input.takeIf { it.startsWith("/") && !it.contains(' ') && !it.contains('\n') }
             val matches = if (slashQuery != null) agent.slashOptions.filter {
                 it.command.contains(slashQuery.drop(1), ignoreCase = true) ||
@@ -448,8 +456,8 @@ private fun AgentScreen(agent: AgentViewModel) {
                     }) }, maxLines = 4, shape = RoundedCornerShape(10.dp))
                 Spacer(Modifier.width(8.dp))
                 if (agent.busy) OutlinedButton(agent::cancel) { Text("Parar") }
-                else Button(onClick = { agent.send(input); input = "" },
-                    enabled = input.isNotBlank() && slashQuery == null && !agent.importing && !agent.graphBusy && input.toByteArray().size <= 65536,
+                else Button(onClick = { if (agent.send(input)) { input = ""; followTail = true } },
+                    enabled = input.isNotBlank() && slashQuery == null && !agent.importing && !agent.graphBusy && !agent.browseBusy && input.toByteArray().size <= 65536,
                     shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text("Enviar") }
             }
         }
