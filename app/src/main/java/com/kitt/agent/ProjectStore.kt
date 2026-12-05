@@ -15,7 +15,7 @@ import java.nio.file.StandardCopyOption
 
 data class Project(val id: String, val name: String, val tree: String? = null)
 data class ImportedProject(val project: Project, val files: Int, val skipped: Int)
-data class RefreshResult(val updated: Int, val unchanged: Int, val conflicts: Int, val skipped: Int)
+data class RefreshResult(val updated: Int, val unchanged: Int, val conflicts: Int, val skipped: Int, val localChanges: Int = 0)
 
 internal class ProjectStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("projects", 0)
@@ -112,6 +112,7 @@ internal class ProjectStore(private val context: Context) {
         var updated = 0
         var unchanged = 0
         var conflicts = 0
+        var localChanges = 0
         var skipped = 0
         var visited = 0
         var count = 0
@@ -119,8 +120,11 @@ internal class ProjectStore(private val context: Context) {
         val seen = mutableSetOf<String>()
         fun walk(parent: String, prefix: String, depth: Int) {
             if (depth > 8 || !seen.add(parent)) { skipped++; return }
-            for (entry in children(tree, parent)) {
+            val entries = children(tree, parent)
+            val ambiguous = entries.groupingBy { it.name }.eachCount()
+            for (entry in entries) {
                 if (++visited > 2048) { skipped++; return }
+                if ((ambiguous[entry.name] ?: 0) > 1) { conflicts++; continue }
                 if (!validComponent(entry.name)) { skipped++; continue }
                 val relative = if (prefix.isEmpty()) entry.name else "$prefix/${entry.name}"
                 val target = try { safeLocal(workspace, relative) } catch (_: Exception) { conflicts++; continue }
@@ -148,10 +152,14 @@ internal class ProjectStore(private val context: Context) {
                         state.put(relative, remoteHash)
                         continue
                     }
+                    if (previous.isNotBlank() && remoteHash == previous) {
+                        localChanges++
+                        continue
+                    }
                     if (localHash != previous || previous.isBlank()) { conflicts++; continue }
                 } else if (previous.isNotBlank()) {
-                    // Local deletion may be intentional; do not recreate without consent.
-                    conflicts++
+                    // Preserve intentional local deletions, distinguishing concurrent changes.
+                    if (remoteHash == previous) localChanges++ else conflicts++
                     continue
                 }
                 val temporary = File.createTempFile(".refresh-", ".tmp", target.parentFile)
@@ -178,7 +186,7 @@ internal class ProjectStore(private val context: Context) {
             // Persist successful updates even if a subsequent provider request fails.
             saveBaseline(project, state)
         }
-        return RefreshResult(updated, unchanged, conflicts, skipped)
+        return RefreshResult(updated, unchanged, conflicts, skipped, localChanges)
     }
 
     fun importTree(tree: Uri): ImportedProject {
@@ -244,6 +252,11 @@ internal class ProjectStore(private val context: Context) {
     /** Explicit publication of a new file. Never overwrite an existing document. */
     fun publishNew(project: Project, path: String, bytes: ByteArray) {
         require(WorkspaceFiles.validWorkspacePath(path) && bytes.size <= WorkspaceFiles.MAX_BYTES)
+        val workspace = root(project).resolve("workspace").canonicalFile
+        val local = safeLocal(workspace, path)
+        check(local.isFile && local.inputStream().use { WorkspaceFiles.readText(it) }.contentEquals(bytes)) {
+            "O arquivo local mudou desde a visualização. Abra novamente antes de publicar."
+        }
         val tree = Uri.parse(project.tree ?: error("Projeto sem pasta externa."))
         check(resolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }) {
             "A pasta não concedeu acesso de gravação."
