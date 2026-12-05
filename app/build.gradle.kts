@@ -26,7 +26,7 @@ chaquopy {
     defaultConfig {
         version = "3.14"
         pip {
-            install("kitt-agent-cli @ git+https://github.com/rfdetoni/kitt-agent-cli.git@fc94ff52da36a0cc488a8a9e1b5f90cd90d16a63")
+            install("kitt-agent-cli @ git+https://github.com/rfdetoni/kitt-agent-cli.git@6406ee7fccf7fb75f675fbf432dcb67409dfa148")
         }
         extractPackages("kitt")
     }

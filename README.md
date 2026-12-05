@@ -7,7 +7,7 @@ Install JDK 17, Gradle 8.13, Python 3.14, Android SDK platform 36 and build tool
 
     gradle --no-daemon :app:assembleDebug :app:lintDebug
 
-The APK is app/build/outputs/apk/debug/app-debug.apk. GitHub Actions uploads a debug-signed artifact; no release signing key is required. The Agent is pinned at fc94ff52da36a0cc488a8a9e1b5f90cd90d16a63 and brings its pinned Protocol dependency. No root, Termux, Node, Chromium, Assistant or Reverse Proxy is bundled.
+The APK is app/build/outputs/apk/debug/app-debug.apk. GitHub Actions uploads a debug-signed artifact; no release signing key is required. The Agent is pinned at 6406ee7fccf7fb75f675fbf432dcb67409dfa148 and brings its pinned Protocol dependency. No root, Termux, Node, Chromium, Assistant or Reverse Proxy is bundled.
 
 ## Use
 Enter a user-authorized HTTPS OpenAI-compatible API base URL, model identifier, and optional API key. The key lives only in the current session; endpoint and model are saved in private preferences. Session history is managed by KITT and resumed through ACP. The first build targets private-workspace read-only use, rejects approvals and does not claim desktop sandbox equivalence. No cleartext endpoints, broad storage permission, automatic background execution or arbitrary shell access are offered.
@@ -80,3 +80,5 @@ Explicit outbound synchronization now supports existing files only when the remo
 The shared CLI pin includes turn-local deduplication of already-consumed, identical complete mobile read results; it does not skip the actual read or policy evaluation. No new model calls or dependencies are introduced.
 
 The shared CLI now compacts observed mobile tool results under input-context pressure (75% of estimated input capacity), preserving native tool call/output linkage and the original user request. OpenAI Chat Completions cached-token observations are recorded when supplied by the provider. MCP startup remains disabled in the restricted mobile runtime. Device validation and cache benchmarks are pending.
+
+The shared runtime includes explicit operator-selected MCP on-demand access, remote VFS text resources and exact lexical symbol queries. Remote MCP access stays disabled in the Android restricted profile; this pin does not enable remote skill execution or expand mobile tool authority. Android build and device checks remain pending.
