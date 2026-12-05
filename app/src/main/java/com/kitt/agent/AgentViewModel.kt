@@ -21,7 +21,7 @@ import org.json.JSONObject
 import java.io.File
 
 data class ChatMessage(val role: String, val text: String)
-data class FileApproval(val id: String, val path: String, val content: String, val diff: PreviewDiff? = null, val comparison: String = "Comparando com a cópia local…", val change: String = "V")
+data class FileApproval(val id: String, val path: String, val content: String, val diff: PreviewDiff? = null, val comparison: String = "Comparando com a cópia local…", val change: String = "V", val comparisonReady: Boolean = false)
 data class VerifiedFile(val path: String, val bytes: Long)
 data class SlashOption(val command: String, val description: String, val insertion: String)
 data class ProviderOption(val id: String, val name: String, val endpoint: String, val editable: Boolean, val requiresKey: Boolean)
@@ -95,6 +95,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     var fileChanges by mutableStateOf(loadFileChanges(activeProject.id))
         private set
     private val approvedChanges = mutableMapOf<String, String>()
+    private val approvedDiffs = mutableMapOf<String, PreviewDiff>()
+    var recentDiffs by mutableStateOf<Map<String, PreviewDiff>>(emptyMap())
+        private set
     var autonomy by mutableStateOf(prefs.getString("mobile.autonomy", "supervised")?.takeIf { it in setOf("read_only", "supervised") } ?: "supervised")
         private set
     var selectedPlugins by mutableStateOf(prefs.getStringSet("mobile.plugins", emptySet()).orEmpty().intersect(MobilePlugins.keys))
@@ -122,6 +125,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun recordVerifiedChange(path: String) {
         val current = approvedChanges.remove(path) ?: "V"
+        val diff = approvedDiffs.remove(path)
+        recentDiffs = if (diff == null) recentDiffs - path else
+            ((recentDiffs - path) + (path to diff)).entries.toList().takeLast(8).associate { it.toPair() }
         val previous = fileChanges[path]
         val mark = if (previous == "A") "A" else if (current == "N") previous ?: return
             else if (current == "V" && previous != null) previous else current
@@ -226,6 +232,8 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         treeFolders = emptyMap()
         fileChanges = loadFileChanges(project.id)
         approvedChanges.clear()
+        approvedDiffs.clear()
+        recentDiffs = emptyMap()
         pluginInventory = emptyList()
         browsePath = ""
         browseError = ""
@@ -289,6 +297,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 val result = withContext(Dispatchers.IO) { projectStore.refresh(selected) }
                 workspaceEntries = emptyList()
                 treeFolders = emptyMap()
+                recentDiffs = emptyMap()
                 browsePath = ""
                 preview = null
                 verifiedFiles = emptyList()
@@ -460,9 +469,13 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     fun decideFileApproval(allow: Boolean) {
         val pending = pendingFileApproval ?: return
+        if (allow && !pending.comparisonReady) return
         pendingFileApproval = null
         val permitted = allow && autonomy == "supervised"
-        if (permitted) approvedChanges[pending.path] = pending.change
+        if (permitted) {
+            approvedChanges[pending.path] = pending.change
+            pending.diff?.let { approvedDiffs[pending.path] = it }
+        }
         viewModelScope.launch {
             try {
                 permissionReply(pending.id, permitted)
@@ -470,6 +483,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     else "Escrita recusada: " + pending.path)
             } catch (e: Exception) {
                 approvedChanges.remove(pending.path)
+                approvedDiffs.remove(pending.path)
                 failure("Falha ao responder à aprovação.", "Aprovação ACP", e)
             }
         }
@@ -758,6 +772,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 pendingFileApproval = null
                 approvedChanges.clear()
+                approvedDiffs.clear()
                 pluginInventory = emptyList()
                 toolRows.clear()
                 slashOptions = emptyList()
@@ -957,7 +972,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         if (pendingFileApproval?.id == id) {
                             val observed = comparison.getOrNull()
-                            pendingFileApproval = approval.copy(diff = observed?.first, change = observed?.second ?: "V",
+                            pendingFileApproval = approval.copy(diff = observed?.first, change = observed?.second ?: "V", comparisonReady = true,
                                 comparison = if (observed?.second == "A") "Novo arquivo na cópia local"
                                 else if (observed != null) "Comparação com a cópia local observada"
                                 else "Original indisponível; confira o conteúdo integral.")
@@ -1017,6 +1032,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         } else if (id == activePromptId) {
             pendingFileApproval = null
             approvedChanges.clear()
+            approvedDiffs.clear()
             busy = false
             activePromptId = null
             if (!remoteAgent && error == null) result.optJSONObject("_meta")?.optJSONObject("kittUsage")?.let { observed ->

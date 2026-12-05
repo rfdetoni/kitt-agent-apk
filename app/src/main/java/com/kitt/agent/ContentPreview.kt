@@ -106,18 +106,24 @@ internal fun DiffPreview(diff: PreviewDiff) {
 }
 
 @Composable
-internal fun FileContentPreview(name: String, contents: String) {
+internal fun FileContentPreview(name: String, contents: String, diff: PreviewDiff? = null) {
     val markdown = name.endsWith(".md", ignoreCase = true)
     val html = name.endsWith(".html", ignoreCase = true) || name.endsWith(".htm", ignoreCase = true)
     var rendered by remember(name, contents) { mutableStateOf(markdown && contents.length <= 65536) }
+    var showDiff by remember(name, contents) { mutableStateOf(false) }
     Column {
-        if ((markdown || html) && contents.length <= 65536) {
+        if (diff != null || ((markdown || html) && contents.length <= 65536)) {
             Row {
-                TextButton(onClick = { rendered = false }, enabled = rendered) { Text("Código") }
-                TextButton(onClick = { rendered = true }, enabled = !rendered) { Text("Visualizar") }
+                TextButton(onClick = { rendered = false; showDiff = false }, enabled = rendered || showDiff) { Text("Código") }
+                if ((markdown || html) && contents.length <= 65536)
+                    TextButton(onClick = { rendered = true; showDiff = false }, enabled = !rendered || showDiff) { Text("Visualizar") }
+                if (diff != null) TextButton(onClick = { showDiff = true }, enabled = !showDiff) { Text("Diff") }
             }
         }
-        if (rendered && html) {
+        if (showDiff && diff != null) {
+            Text("Última gravação verificada nesta sessão", fontSize = 11.sp)
+            DiffPreview(diff)
+        } else if (rendered && html) {
             Text("Preview estático · scripts, navegação e rede bloqueados", fontSize = 11.sp)
             key(name, contents) { OfflineHtmlPreview(contents) }
         } else SelectionContainer {

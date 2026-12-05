@@ -175,7 +175,7 @@ private fun AgentScreen(agent: AgentViewModel) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { agent.decideFileApproval(true) }) { Text("Autorizar uma vez") } },
+            confirmButton = { TextButton(enabled = approval.comparisonReady, onClick = { agent.decideFileApproval(true) }) { Text("Autorizar uma vez") } },
             dismissButton = { TextButton(onClick = { agent.decideFileApproval(false) }) { Text("Recusar") } })
     }
     if (publishConfirm) AlertDialog(onDismissRequest = { publishConfirm = false },
@@ -186,7 +186,7 @@ private fun AgentScreen(agent: AgentViewModel) {
     agent.preview?.let { (name, contents) ->
         AlertDialog(onDismissRequest = agent::closePreview, title = { Text(name) },
             text = {
-                FileContentPreview(name, contents)
+                FileContentPreview(name, contents, if (agent.previewIsWorkspace) agent.recentDiffs[name] else null)
             }, confirmButton = {
                 if (agent.previewIsWorkspace) {
                     Column {
