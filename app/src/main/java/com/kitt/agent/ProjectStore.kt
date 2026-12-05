@@ -15,7 +15,7 @@ import java.nio.file.StandardCopyOption
 
 data class Project(val id: String, val name: String, val tree: String? = null)
 data class ImportedProject(val project: Project, val files: Int, val skipped: Int)
-data class RefreshResult(val updated: Int, val unchanged: Int, val conflicts: Int, val skipped: Int, val localChanges: Int = 0)
+data class RefreshResult(val updated: Int, val unchanged: Int, val conflicts: Int, val skipped: Int, val localChanges: Int = 0, val externalMissing: Int = 0)
 
 internal class ProjectStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("projects", 0)
@@ -113,6 +113,7 @@ internal class ProjectStore(private val context: Context) {
         var unchanged = 0
         var conflicts = 0
         var localChanges = 0
+        var externalMissing = 0
         var skipped = 0
         var visited = 0
         var count = 0
@@ -122,6 +123,17 @@ internal class ProjectStore(private val context: Context) {
             if (depth > 8 || !seen.add(parent)) { skipped++; return }
             val entries = children(tree, parent)
             val ambiguous = entries.groupingBy { it.name }.eachCount()
+            // A successful directory listing is evidence of absence only for
+            // its immediate children. Do not infer deletion from a skipped,
+            // inaccessible, or unvisited directory.
+            val keyPrefix = if (prefix.isEmpty()) "" else "$prefix/"
+            val knownPaths = state.keys()
+            while (knownPaths.hasNext()) {
+                val relative = knownPaths.next()
+                if (!relative.startsWith(keyPrefix)) continue
+                val child = relative.removePrefix(keyPrefix).substringBefore('/')
+                if (child.isNotEmpty() && child !in ambiguous) externalMissing++
+            }
             for (entry in entries) {
                 if (++visited > 2048) { skipped++; return }
                 if ((ambiguous[entry.name] ?: 0) > 1) { conflicts++; continue }
@@ -186,7 +198,7 @@ internal class ProjectStore(private val context: Context) {
             // Persist successful updates even if a subsequent provider request fails.
             saveBaseline(project, state)
         }
-        return RefreshResult(updated, unchanged, conflicts, skipped, localChanges)
+        return RefreshResult(updated, unchanged, conflicts, skipped, localChanges, externalMissing)
     }
 
     fun importTree(tree: Uri): ImportedProject {
