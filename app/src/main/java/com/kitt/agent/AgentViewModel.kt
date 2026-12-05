@@ -108,6 +108,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     private var cwd = ""
     private var promptId = 10
     private var activePromptId: Int? = null
+    private val toolRows = mutableMapOf<String, Pair<Int, String>>()
     private var loading = false
     var imports by mutableStateOf(listOf<ImportedFile>())
         private set
@@ -604,6 +605,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 pendingFileApproval = null
+                toolRows.clear()
                 slashOptions = emptyList()
                 bridge = null
                 activeSecret = ""
@@ -636,6 +638,34 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         else messages = messages + ChatMessage(role, text)
     }
 
+    private fun showTool(update: JSONObject, completed: Boolean) {
+        val id = update.optString("toolCallId")
+        val state = update.optString("status")
+        val previous = toolRows[id]
+        val title = previous?.second ?: update.optString("title", "Operação")
+        val name = when (title) {
+            "repo.list" -> "Listar arquivos"
+            "repo.read" -> "Ler arquivo"
+            "repo.write_file", "write_file" -> "Gravar arquivo"
+            else -> title
+        }
+        val label = when (state) {
+            "completed" -> "✓ $name · concluído"
+            "failed" -> "$name · falhou"
+            "cancelled" -> "$name · cancelado"
+            else -> "$name · em execução"
+        }
+        val index = previous?.first
+        if (completed && previous == null) return
+        if (index != null && messages.getOrNull(index)?.role == "status") {
+            messages = messages.toMutableList().also { it[index] = ChatMessage("status", label) }
+        } else {
+            toolRows[id] = messages.size to title
+            add("status", label)
+        }
+        if (completed) toolRows.remove(id)
+    }
+
     private suspend fun handle(frame: JSONObject) {
         val params = frame.optJSONObject("params") ?: JSONObject()
         when (frame.optString("method")) {
@@ -664,7 +694,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 when (update.optString("sessionUpdate")) {
                     "agent_message_chunk" -> add(if (remoteAgent) "Antigravity" else "KITT", update.optJSONObject("content")?.optString("text").orEmpty())
                     "user_message_chunk" -> if (loading) add("Você", update.optJSONObject("content")?.optString("text").orEmpty())
-                    "tool_call" -> add("status", "Ferramenta: " + update.optString("title"))
+                    "tool_call" -> showTool(update, false)
                     "tool_call_update" -> {
                         val receipt = update.optJSONObject("rawOutput")?.optJSONObject("workspace_write")
                         if (!remoteAgent && receipt?.optBoolean("verified") == true) {
@@ -675,7 +705,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                                 add("status", "Arquivo gravado e verificado: $path ($bytes bytes)")
                             }
                         } else {
-                            add("status", "Ferramenta: " + update.optString("status"))
+                            showTool(update, true)
                         }
                     }
                 }
@@ -746,9 +776,18 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     "JSON-RPC ${error.optInt("code")}: ${error.optString("message")}")
                 add("status", status)
             }
-            else if (result.optString("stopReason") != "end_turn")
-                add("status", "Turno: " + result.optString("stopReason"))
-            if (error == null) status = readyStatus()
+            else {
+                val reason = result.optString("stopReason")
+                val detail = result.optJSONObject("_meta")?.optString("kittError").orEmpty()
+                when {
+                    detail.isNotBlank() -> failure("Operação interrompida", "Execução ACP", detail)
+                    reason == "cancelled" -> status = "Operação cancelada"
+                    reason == "refusal" -> status = "Operação não concluída"
+                    reason == "end_turn" -> status = readyStatus()
+                    else -> status = "Turno encerrado: $reason"
+                }
+            }
+            toolRows.clear()
         } else if (error != null) {
             failure("Erro de protocolo ACP: " + error.optInt("code"), "Protocolo ACP",
                 "JSON-RPC ${error.optInt("code")}: ${error.optString("message")}")
@@ -760,6 +799,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val id = session ?: return
         if (!connected || busy || importing || text.isBlank() || text.toByteArray().size > 65536) return
         busy = true
+        toolRows.clear()
         clearDiagnostic()
         status = "Processando..."
         messages = messages + ChatMessage("Você", text)

@@ -320,7 +320,9 @@ private fun AgentScreen(agent: AgentViewModel) {
                     Text("O agente está conectado. Envie uma tarefa.", color = Muted)
                 }
                 itemsIndexed(messages) { _, message ->
-                    Column(Modifier.fillMaxWidth().background(if (message.role == "Você") Surface else Background, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    if (message.role == "status") {
+                        Text(message.text, color = Muted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp))
+                    } else Column(Modifier.fillMaxWidth().background(if (message.role == "Você") Surface else Background, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 6.dp)) {
                         Text(message.role, color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(5.dp))
                         SelectionContainer { Text(message.text, color = Foreground, fontSize = 14.sp) }
