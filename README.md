@@ -7,7 +7,7 @@ Install JDK 17, Gradle 8.13, Python 3.14, Android SDK platform 36 and build tool
 
     gradle --no-daemon :app:assembleDebug :app:lintDebug
 
-The APK is app/build/outputs/apk/debug/app-debug.apk. GitHub Actions uploads a debug-signed artifact; no release signing key is required. The Agent is pinned at caad8ce054da7c07815bb4a7d07e5a7067c93d17 and brings its pinned Protocol dependency. No root, Termux, Node, Chromium, Assistant or Reverse Proxy is bundled.
+The APK is app/build/outputs/apk/debug/app-debug.apk. GitHub Actions uploads a debug-signed artifact; no release signing key is required. The Agent is pinned at e309b7aad7a13451970586f78b5a48e10df12aac and brings its pinned Protocol dependency. No root, Termux, Node, Chromium, Assistant or Reverse Proxy is bundled.
 
 ## Use
 Enter a user-authorized HTTPS OpenAI-compatible API base URL, model identifier, and optional API key. The key lives only in the current session; endpoint and model are saved in private preferences. Session history is managed by KITT and resumed through ACP. The first build targets private-workspace read-only use, rejects approvals and does not claim desktop sandbox equivalence. No cleartext endpoints, broad storage permission, automatic background execution or arbitrary shell access are offered.
@@ -76,3 +76,5 @@ External folder refresh: the Projects dialog can refresh the selected private sn
 The pinned CLI now includes in-process continuation after each individually approved and verified write. Requests and usage remain scoped to one original turn; the Android permission dialog already supports sequential requests. Folder refresh also reports previously imported paths absent from a successfully enumerated external directory, without deleting local files. Neither the multi-write workflow nor SAF provider behavior has yet been validated on an Android device. Existing external documents are not overwritten automatically.
 
 Explicit outbound synchronization now supports existing files only when the remote SHA-256 matches the stored baseline and the operator confirms publication from a disconnected workspace preview. The previous remote content is saved and verified in a bounded private backup; it can be exported from the file preview. Local/remote conflicts and externally removed originals are not overwritten or recreated. SAF replacement is not atomic, so failed writes are not automatically rolled back over potentially concurrent changes. This is supervised per-file synchronization, not a background mirror; deletion propagation remains disabled. No Android provider tests executed.
+
+The shared CLI pin includes turn-local deduplication of already-consumed, identical complete mobile read results; it does not skip the actual read or policy evaluation. No new model calls or dependencies are introduced.
