@@ -171,8 +171,8 @@ private fun AgentScreen(agent: AgentViewModel) {
     }
     if (publishConfirm) AlertDialog(onDismissRequest = { publishConfirm = false },
         title = { Text("Publicar arquivo na pasta original?") },
-        text = { Text("O arquivo exibido será criado na pasta selecionada. Arquivos existentes não serão sobrescritos.") },
-        confirmButton = { TextButton(onClick = { publishConfirm = false; agent.publishPreview() }) { Text("Publicar") } },
+        text = { Text("Criar um arquivo novo ou atualizar um existente somente se o original não mudou. A atualização guarda um backup recuperável, mas o Android não garante substituição atômica.") },
+        confirmButton = { TextButton(onClick = { publishConfirm = false; agent.publishPreview(true) }) { Text("Publicar com backup") } },
         dismissButton = { TextButton(onClick = { publishConfirm = false }) { Text("Cancelar") } })
     agent.preview?.let { (name, contents) ->
         AlertDialog(onDismissRequest = agent::closePreview, title = { Text(name) },
@@ -182,10 +182,14 @@ private fun AgentScreen(agent: AgentViewModel) {
                         modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()))
                 }
             }, confirmButton = {
-                if (agent.verifiedFiles.any { it.path == name }) {
-                    Row {
-                        if (agent.activeProject.tree != null) TextButton(enabled = !agent.importing && !agent.busy,
-                            onClick = { publishConfirm = true }) { Text("Publicar") }
+                if (agent.previewIsWorkspace) {
+                    Column {
+                        if (agent.activeProject.tree != null) {
+                            TextButton(enabled = agent.canChangeProject && !agent.busy,
+                                onClick = { publishConfirm = true }) { Text("Publicar") }
+                            TextButton(enabled = agent.canChangeProject,
+                                onClick = { agent.prepareBackupExport(name) { exportPicker.launch(it) } }) { Text("Exportar backup") }
+                        }
                         TextButton(onClick = {
                             if (agent.prepareExport(name)) exportPicker.launch(name.substringAfterLast('/'))
                         }) { Text("Salvar cópia") }

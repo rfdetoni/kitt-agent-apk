@@ -261,8 +261,35 @@ internal class ProjectStore(private val context: Context) {
         }
     }
 
-    /** Explicit publication of a new file. Never overwrite an existing document. */
-    fun publishNew(project: Project, path: String, bytes: ByteArray) {
+    private fun backupFile(project: Project, path: String): AtomicFile {
+        require(WorkspaceFiles.validWorkspacePath(path))
+        val directory = root(project).resolve("external-backups")
+        check(directory.mkdirs() || directory.isDirectory)
+        check(directory.canonicalFile == directory.absoluteFile)
+        return AtomicFile(directory.resolve(digest(path.toByteArray(Charsets.UTF_8)) + ".bak"))
+    }
+
+    fun readBackup(project: Project, path: String): ByteArray =
+        backupFile(project, path).openRead().use { WorkspaceFiles.readText(it) }
+
+    private fun saveBackup(project: Project, path: String, bytes: ByteArray) {
+        val backup = backupFile(project, path)
+        check(backup.baseFile.exists() || backup.baseFile.parentFile?.listFiles().orEmpty().size < 128) {
+            "Limite de backups atingido; publicação recusada."
+        }
+        val stream = backup.startWrite()
+        try {
+            stream.write(bytes)
+            backup.finishWrite(stream)
+        } catch (e: Exception) {
+            backup.failWrite(stream)
+            throw e
+        }
+        check(readBackup(project, path).contentEquals(bytes)) { "Backup não verificado." }
+    }
+
+    /** Explicit publication; existing files need consent, matching baseline and a verified backup. */
+    fun publishNew(project: Project, path: String, bytes: ByteArray, replaceExisting: Boolean = false) {
         require(WorkspaceFiles.validWorkspacePath(path) && bytes.size <= WorkspaceFiles.MAX_BYTES)
         val workspace = root(project).resolve("workspace").canonicalFile
         val local = safeLocal(workspace, path)
@@ -275,11 +302,14 @@ internal class ProjectStore(private val context: Context) {
         }
         val parts = path.split('/')
         require(parts.all(::validComponent))
+        WorkspaceFiles.checkedName(parts.last())
+        val state = baseline(project)
         var parent = DocumentsContract.getTreeDocumentId(tree)
         for (part in parts.dropLast(1)) {
             val matching = children(tree, parent).filter { it.name == part }
             check(matching.size <= 1) { "Pasta ambígua." }
             if (matching.isEmpty()) {
+                check(!state.has(path)) { "A pasta original desapareceu; atualize antes de publicar." }
                 val created = DocumentsContract.createDocument(resolver,
                     DocumentsContract.buildDocumentUriUsingTree(tree, parent),
                     DocumentsContract.Document.MIME_TYPE_DIR, part) ?: error("Não foi possível criar pasta.")
@@ -290,9 +320,50 @@ internal class ProjectStore(private val context: Context) {
             }
         }
         val name = parts.last()
-        check(children(tree, parent).none { it.name == name }) {
-            "Arquivo já existe na pasta original. Use Salvar cópia para escolher o destino explicitamente."
+        val matching = children(tree, parent).filter { it.name == name }
+        check(matching.size <= 1) { "Destino ambíguo." }
+        if (matching.isNotEmpty()) {
+            check(replaceExisting) { "Arquivo existente. Autorize a atualização com backup." }
+            check(matching.single().mime != DocumentsContract.Document.MIME_TYPE_DIR)
+            val uri = DocumentsContract.buildDocumentUriUsingTree(tree, matching.single().id)
+            val previous = resolver.openInputStream(uri)?.use { WorkspaceFiles.readText(it) }
+                ?: error("Original indisponível.")
+            val expected = state.optString(path)
+            if (previous.contentEquals(bytes)) {
+                state.put(path, digest(bytes))
+                saveBaseline(project, state)
+                return
+            }
+            check(expected.isNotBlank() && digest(previous) == expected) {
+                "Conflito: arquivo externo mudou ou não possui baseline. Original preservado."
+            }
+            saveBackup(project, path, previous)
+            val currentEntries = children(tree, parent).filter { it.name == name }
+            check(currentEntries.size == 1 && currentEntries.single().id == matching.single().id) {
+                "Destino mudou durante a preparação."
+            }
+            val current = resolver.openInputStream(uri)?.use { WorkspaceFiles.readText(it) }
+                ?: error("Original indisponível.")
+            check(current.contentEquals(previous)) { "Original mudou durante a preparação." }
+            check(local.inputStream().use { WorkspaceFiles.readText(it) }.contentEquals(bytes)) {
+                "Arquivo local mudou desde a visualização."
+            }
+            // SAF has no portable atomic compare-and-swap. Never blindly restore
+            // over a possibly concurrent external edit if writing fails.
+            try {
+                resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                    ?: error("Destino indisponível.")
+                val actual = resolver.openInputStream(uri)?.use { WorkspaceFiles.readText(it) }
+                    ?: error("Verificação indisponível.")
+                check(actual.contentEquals(bytes)) { "Conteúdo externo não corresponde ao aprovado." }
+                state.put(path, digest(bytes))
+                saveBaseline(project, state)
+            } catch (e: Exception) {
+                throw IllegalStateException("Publicação não confirmada. Backup recuperável na visualização do arquivo.", e)
+            }
+            return
         }
+        check(!state.has(path)) { "Original removido externamente; atualização recusada." }
         val parentUri = DocumentsContract.buildDocumentUriUsingTree(tree, parent)
         val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
             ?: "application/octet-stream"
@@ -309,7 +380,6 @@ internal class ProjectStore(private val context: Context) {
             runCatching { DocumentsContract.deleteDocument(resolver, created) }
             throw e
         }
-        val state = baseline(project)
         state.put(path, digest(bytes))
         saveBaseline(project, state)
     }

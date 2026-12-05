@@ -91,6 +91,8 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     var verifiedFiles by mutableStateOf(listOf<VerifiedFile>())
         private set
     private var exportBytes: ByteArray? = null
+    var previewIsWorkspace by mutableStateOf(false)
+        private set
 
     fun clearDiagnostic() { diagnostic = null }
 
@@ -253,17 +255,34 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun publishPreview() {
+    fun publishPreview(replaceExisting: Boolean = false) {
         val shown = preview ?: return
-        if (activeProject.tree == null || verifiedFiles.none { it.path == shown.first } || importing || busy) return
+        if (activeProject.tree == null || !previewIsWorkspace || !canChangeProject || busy) return
         val project = activeProject
         importing = true
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { projectStore.publishNew(project, shown.first, shown.second.toByteArray(Charsets.UTF_8)) }
+                withContext(Dispatchers.IO) { projectStore.publishNew(project, shown.first, shown.second.toByteArray(Charsets.UTF_8), replaceExisting) }
                 add("status", "Arquivo publicado e verificado na pasta selecionada: " + shown.first)
             } catch (e: Exception) {
                 failure("Não foi possível publicar na pasta original.", "Publicação SAF", e)
+            } finally { importing = false }
+        }
+    }
+
+    fun prepareBackupExport(path: String, launch: (String) -> Unit) {
+        if (!previewIsWorkspace || preview?.first != path || !canChangeProject) return
+        val project = activeProject
+        importing = true
+        viewModelScope.launch {
+            try {
+                val bytes = withContext(Dispatchers.IO) { projectStore.readBackup(project, path) }
+                if (project == activeProject && preview?.first == path) {
+                    exportBytes = bytes
+                    launch(path.substringAfterLast('/') + ".backup")
+                }
+            } catch (e: Exception) {
+                failure("Backup indisponível para este arquivo.", "Backup SAF", e)
             } finally { importing = false }
         }
     }
@@ -304,12 +323,12 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     fun previewFile(name: String) {
         viewModelScope.launch {
             runCatching { withContext(Dispatchers.IO) { workspaceFiles.preview(name) } }
-                .onSuccess { preview = name to it }
+                .onSuccess { previewIsWorkspace = false; preview = name to it }
                 .onFailure { importStatus = "Não foi possível visualizar a cópia." }
         }
     }
 
-    fun closePreview() { preview = null }
+    fun closePreview() { preview = null; previewIsWorkspace = false }
 
     fun browseWorkspace(path: String = "") {
         if (busy || graphBusy || importing || browseBusy || remoteAgent) return
@@ -337,7 +356,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val content = withContext(Dispatchers.IO) { files.readWorkspaceFile(path).toString(Charsets.UTF_8) }
-                if (selected == activeProject) preview = path to content
+                if (selected == activeProject) { previewIsWorkspace = true; preview = path to content }
             } catch (e: Exception) {
                 failure("Arquivo não disponível para visualização de texto.", "Workspace", e)
             }
@@ -348,9 +367,11 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         if (verifiedFiles.none { it.path == path }) return
         viewModelScope.launch {
             try {
-                preview = path to withContext(Dispatchers.IO) {
+                val selected = activeProject
+                val content = withContext(Dispatchers.IO) {
                     workspaceFiles.readWorkspaceFile(path).toString(Charsets.UTF_8)
                 }
+                if (selected == activeProject) { previewIsWorkspace = true; preview = path to content }
             } catch (e: Exception) {
                 failure("Não foi possível abrir o arquivo.", "Workspace", e)
             }
@@ -360,7 +381,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     fun prepareExport(path: String): Boolean {
         // Export the exact preview shown to the user, not a later version.
         val shown = preview ?: return false
-        if (shown.first != path || verifiedFiles.none { it.path == path }) return false
+        if (shown.first != path || !previewIsWorkspace) return false
         exportBytes = shown.second.toByteArray(Charsets.UTF_8)
         return true
     }
