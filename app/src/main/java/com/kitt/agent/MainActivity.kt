@@ -132,6 +132,9 @@ private fun AgentScreen(agent: AgentViewModel) {
                     }
                 }
                 HorizontalDivider()
+                if (agent.activeProject.tree != null) TextButton(enabled = agent.canChangeProject, onClick = {
+                    showProjects = false; agent.refreshProject()
+                }) { Text("Atualizar cópia da pasta original") }
                 TextButton(enabled = agent.canChangeProject, onClick = {
                     showProjects = false; folderPicker.launch(null)
                 }) { Text("Abrir pasta do Android") }

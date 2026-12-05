@@ -8,9 +8,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.security.MessageDigest
+import android.util.AtomicFile
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 data class Project(val id: String, val name: String, val tree: String? = null)
 data class ImportedProject(val project: Project, val files: Int, val skipped: Int)
+data class RefreshResult(val updated: Int, val unchanged: Int, val conflicts: Int, val skipped: Int)
 
 internal class ProjectStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("projects", 0)
@@ -62,6 +67,120 @@ internal class ProjectStore(private val context: Context) {
         name.length in 1..120 && WorkspaceFiles.validWorkspacePath(name) &&
         !name.contains('/') && !name.contains('\u0000') &&
         name.lowercase() !in setOf("node_modules", "build", "dist", "target", "venv", "__pycache__")
+    private fun digest(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
+
+    private fun baselineFile(project: Project) = AtomicFile(root(project).resolve("external-baseline.json"))
+
+    private fun baseline(project: Project): JSONObject {
+        val file = baselineFile(project)
+        if (!file.baseFile.exists()) return JSONObject()
+        return file.openRead().use {
+            // Bounded metadata outside the workspace; invalid state fails closed.
+            JSONObject(WorkspaceFiles.readText(it).toString(Charsets.UTF_8))
+        }
+    }
+
+    private fun saveBaseline(project: Project, state: JSONObject) {
+        val file = baselineFile(project)
+        val bytes = state.toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size <= WorkspaceFiles.MAX_BYTES) { "Limite de metadados de sincronização." }
+        val stream = file.startWrite()
+        try {
+            stream.write(bytes)
+            file.finishWrite(stream)
+        } catch (e: Exception) {
+            file.failWrite(stream)
+            throw e
+        }
+    }
+
+    private fun safeLocal(workspace: File, relative: String): File {
+        require(WorkspaceFiles.validWorkspacePath(relative)) { "Caminho inválido." }
+        val target = workspace.resolve(relative)
+        check(target.canonicalFile == target.absoluteFile &&
+            target.canonicalFile.toPath().startsWith(workspace.toPath())) { "Caminho não autorizado." }
+        return target
+    }
+
+    /** Refresh a private snapshot only while disconnected. No deletion, no overwrite of local edits. */
+    fun refresh(project: Project): RefreshResult {
+        val tree = Uri.parse(project.tree ?: error("Projeto sem pasta externa."))
+        val workspace = root(project).resolve("workspace").canonicalFile
+        check(workspace.isDirectory)
+        val state = baseline(project)
+        var updated = 0
+        var unchanged = 0
+        var conflicts = 0
+        var skipped = 0
+        var visited = 0
+        var count = 0
+        var total = 0L
+        val seen = mutableSetOf<String>()
+        fun walk(parent: String, prefix: String, depth: Int) {
+            if (depth > 8 || !seen.add(parent)) { skipped++; return }
+            for (entry in children(tree, parent)) {
+                if (++visited > 2048) { skipped++; return }
+                if (!validComponent(entry.name)) { skipped++; continue }
+                val relative = if (prefix.isEmpty()) entry.name else "$prefix/${entry.name}"
+                val target = try { safeLocal(workspace, relative) } catch (_: Exception) { conflicts++; continue }
+                if (entry.mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    if ((!target.exists() && !target.mkdir()) || !target.isDirectory) { conflicts++; continue }
+                    walk(entry.id, relative, depth + 1)
+                    continue
+                }
+                if (++count > 128 || total >= 16L * 1024 * 1024 ||
+                    runCatching { WorkspaceFiles.checkedName(entry.name) }.isFailure) { skipped++; continue }
+                val bytes = try {
+                    resolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, entry.id))
+                        ?.use { WorkspaceFiles.readText(it) } ?: error("Documento indisponível.")
+                } catch (_: Exception) { skipped++; continue }
+                total += bytes.size
+                if (total > 16L * 1024 * 1024) { skipped++; continue }
+                val remoteHash = digest(bytes)
+                val previous = state.optString(relative)
+                if (target.exists()) {
+                    if (!target.isFile) { conflicts++; continue }
+                    val localHash = try { target.inputStream().use { digest(WorkspaceFiles.readText(it)) } }
+                        catch (_: Exception) { conflicts++; continue }
+                    if (localHash == remoteHash) {
+                        unchanged++
+                        state.put(relative, remoteHash)
+                        continue
+                    }
+                    if (localHash != previous || previous.isBlank()) { conflicts++; continue }
+                } else if (previous.isNotBlank()) {
+                    // Local deletion may be intentional; do not recreate without consent.
+                    conflicts++
+                    continue
+                }
+                val temporary = File.createTempFile(".refresh-", ".tmp", target.parentFile)
+                try {
+                    temporary.outputStream().use { it.write(bytes); it.fd.sync() }
+                    if (target.exists()) {
+                        // Private workspace, with agent disconnected. Recheck before replace.
+                        val current = target.inputStream().use { digest(WorkspaceFiles.readText(it)) }
+                        if (current != previous) { conflicts++; continue }
+                        Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                    } else {
+                        Files.move(temporary.toPath(), target.toPath())
+                    }
+                    state.put(relative, remoteHash)
+                    updated++
+                } finally {
+                    temporary.delete()
+                }
+            }
+        }
+        try {
+            walk(DocumentsContract.getTreeDocumentId(tree), "", 0)
+        } finally {
+            // Persist successful updates even if a subsequent provider request fails.
+            saveBaseline(project, state)
+        }
+        return RefreshResult(updated, unchanged, conflicts, skipped)
+    }
+
     fun importTree(tree: Uri): ImportedProject {
         require(tree.scheme == "content" && DocumentsContract.isTreeUri(tree)) { "Selecione uma pasta." }
         list().firstOrNull { it.tree == tree.toString() }?.let {
@@ -80,6 +199,7 @@ internal class ProjectStore(private val context: Context) {
         val project = Project(UUID.randomUUID().toString(), name, tree.toString())
         val workspace = root(project).resolve("workspace")
         check(workspace.mkdirs())
+        val state = JSONObject()
         var files = 0
         var skipped = 0
         var total = 0L
@@ -104,6 +224,7 @@ internal class ProjectStore(private val context: Context) {
                     } catch (_: Exception) { skipped++; continue }
                     if (total + bytes.size > 16L * 1024 * 1024) { skipped++; continue }
                     target.writeBytes(bytes)
+                    state.put(target.relativeTo(workspace).invariantSeparatorsPath, digest(bytes))
                     total += bytes.size
                     files++
                 }
@@ -111,6 +232,7 @@ internal class ProjectStore(private val context: Context) {
         }
         try {
             walk(rootId, workspace, 0)
+            saveBaseline(project, state)
             save(project)
             return ImportedProject(project, files, skipped)
         } catch (e: Exception) {
@@ -162,5 +284,8 @@ internal class ProjectStore(private val context: Context) {
             runCatching { DocumentsContract.deleteDocument(resolver, created) }
             throw e
         }
+        val state = baseline(project)
+        state.put(path, digest(bytes))
+        saveBaseline(project, state)
     }
 }

@@ -233,6 +233,26 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun refreshProject() {
+        if (!canChangeProject || activeProject.tree == null) return
+        val selected = activeProject
+        importing = true
+        projectStatus = "Atualizando cópia local..."
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { projectStore.refresh(selected) }
+                workspaceEntries = emptyList()
+                browsePath = ""
+                preview = null
+                verifiedFiles = emptyList()
+                projectStatus = "${result.updated} atualizados · ${result.unchanged} iguais · ${result.conflicts} conflitos preservados · ${result.skipped} ignorados."
+                imports = withContext(Dispatchers.IO) { workspaceFiles.list() }
+            } catch (e: Exception) {
+                failure("Falha ao atualizar pasta; alterações já realizadas foram preservadas.", "Sincronização SAF", e)
+            } finally { importing = false }
+        }
+    }
+
     fun publishPreview() {
         val shown = preview ?: return
         if (activeProject.tree == null || verifiedFiles.none { it.path == shown.first } || importing || busy) return
