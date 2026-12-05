@@ -227,9 +227,11 @@ internal class ProjectStore(private val context: Context) {
         val seen = mutableSetOf<String>()
         fun walk(parent: String, destination: File, depth: Int) {
             if (depth > 8 || !seen.add(parent)) { skipped++; return }
-            for (entry in children(tree, parent)) {
+            val entries = children(tree, parent)
+            val ambiguous = entries.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
+            for (entry in entries) {
                 if (++visited > 2048) error("Limite de itens atingido; escolha uma pasta menor.")
-                if (!validComponent(entry.name)) { skipped++; continue }
+                if (!validComponent(entry.name) || entry.name in ambiguous) { skipped++; continue }
                 val target = destination.resolve(entry.name)
                 if (target.exists()) { skipped++; continue }
                 if (entry.mime == DocumentsContract.Document.MIME_TYPE_DIR) {
@@ -313,7 +315,12 @@ internal class ProjectStore(private val context: Context) {
                 val created = DocumentsContract.createDocument(resolver,
                     DocumentsContract.buildDocumentUriUsingTree(tree, parent),
                     DocumentsContract.Document.MIME_TYPE_DIR, part) ?: error("Não foi possível criar pasta.")
-                parent = DocumentsContract.getDocumentId(created)
+                val createdId = DocumentsContract.getDocumentId(created)
+                val observed = children(tree, parent).filter { it.name == part }
+                check(observed.size == 1 && observed.single().id == createdId && observed.single().mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                    "O provedor alterou a pasta criada; publicação interrompida."
+                }
+                parent = createdId
             } else {
                 check(matching[0].mime == DocumentsContract.Document.MIME_TYPE_DIR)
                 parent = matching[0].id

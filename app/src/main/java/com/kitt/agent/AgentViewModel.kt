@@ -23,7 +23,6 @@ import java.io.File
 
 data class ChatMessage(val role: String, val text: String, val id: Long)
 data class FileApproval(val id: String, val path: String, val content: String, val diff: PreviewDiff? = null, val comparison: String = "Comparando com a cópia local…", val change: String = "V", val comparisonReady: Boolean = false)
-data class VerifiedFile(val path: String, val bytes: Long)
 data class SlashOption(val command: String, val description: String, val insertion: String)
 data class ProviderOption(val id: String, val name: String, val endpoint: String, val editable: Boolean, val requiresKey: Boolean)
 
@@ -84,18 +83,15 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var usage by mutableStateOf(ProjectUsage())
         private set
-    var workspaceEntries by mutableStateOf(listOf<WorkspaceEntry>())
-        private set
-    var browsePath by mutableStateOf("")
-        private set
     var browseBusy by mutableStateOf(false)
         private set
     var browseError by mutableStateOf("")
         private set
-    var verifiedFiles by mutableStateOf(listOf<VerifiedFile>())
-        private set
     var treeFolders by mutableStateOf<Map<String, List<WorkspaceEntry>>>(emptyMap())
         private set
+    var treeDirty by mutableStateOf(false)
+        private set
+    private var changesDirty = false
     var fileChanges by mutableStateOf(loadFileChanges(activeProject.id))
         private set
     private val approvedChanges = mutableMapOf<String, String>()
@@ -142,8 +138,14 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         val mark = if (previous == "A") "A" else if (current == "N") previous ?: return
             else if (current == "V" && previous != null) previous else current
         fileChanges = ((fileChanges - path) + (path to mark)).entries.toList().takeLast(512).associate { it.toPair() }
+        changesDirty = true
+        treeDirty = true
+    }
+
+    private fun persistChanges() {
+        if (!changesDirty) return
         prefs.edit().putString("changes." + activeProject.id, JSONObject(fileChanges).toString()).apply()
-        treeFolders = emptyMap()
+        changesDirty = false
     }
 
     private var exportBytes: ByteArray? = null
@@ -240,19 +242,18 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun activateProject(project: Project) {
+        persistChanges()
         activeProject = project
+        treeDirty = false
         usage = ProjectUsage.load(prefs, project.id)
-        workspaceEntries = emptyList()
         treeFolders = emptyMap()
         fileChanges = loadFileChanges(project.id)
         approvedChanges.clear()
         approvedDiffs.clear()
         recentDiffs = emptyMap()
         pluginInventory = emptyList()
-        browsePath = ""
         browseError = ""
         projects = projectStore.list()
-        verifiedFiles = emptyList()
         clearMessages()
         preview = null
         exportBytes = null
@@ -309,12 +310,9 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) { projectStore.refresh(selected) }
-                workspaceEntries = emptyList()
                 treeFolders = emptyMap()
                 recentDiffs = emptyMap()
-                browsePath = ""
                 preview = null
-                verifiedFiles = emptyList()
                 projectStatus = "${result.updated} atualizados · ${result.unchanged} iguais · ${result.localChanges} alterações locais preservadas · ${result.conflicts} conflitos preservados · ${result.externalMissing} ausentes na origem (sem exclusão) · ${result.skipped} ignorados."
                 imports = withContext(Dispatchers.IO) { workspaceFiles.list() }
             } catch (e: Exception) {
@@ -399,7 +397,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     fun closePreview() { preview = null; previewIsWorkspace = false }
 
     fun browseWorkspace(path: String = "") {
-        if (busy || graphBusy || importing || browseBusy || remoteAgent) return
+        if (importing || browseBusy || remoteAgent || starting) return
         browseBusy = true
         browseError = ""
         val selected = activeProject
@@ -408,8 +406,6 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 val entries = withContext(Dispatchers.IO) { files.browse(path) }
                 if (selected == activeProject) {
-                    browsePath = path
-                    workspaceEntries = entries
                     treeFolders = if (path.isEmpty()) mapOf("" to entries)
                         else if (treeFolders.size < 64 || path in treeFolders) treeFolders + (path to entries)
                         else { browseError = "Limite de pastas abertas. Atualize a árvore."; treeFolders }
@@ -420,8 +416,32 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun refreshWorkspaceTree(expanded: List<String> = emptyList()) {
+        if (importing || browseBusy || remoteAgent || starting) return
+        browseBusy = true
+        browseError = ""
+        val selected = activeProject
+        val files = workspaceFiles
+        treeDirty = false
+        viewModelScope.launch {
+            try {
+                val folders = withContext(Dispatchers.IO) {
+                    buildMap<String, List<WorkspaceEntry>> {
+                        put("", files.browse(""))
+                        for (path in expanded.distinct().take(63)) {
+                            runCatching { files.browse(path) }.getOrNull()?.let { put(path, it) }
+                        }
+                    }
+                }
+                if (selected == activeProject) treeFolders = folders
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { browseError = "Não foi possível atualizar a árvore." }
+            finally { browseBusy = false }
+        }
+    }
+
     fun previewWorkspace(path: String) {
-        if (busy || importing || browseBusy || remoteAgent) return
+        if (importing || browseBusy || remoteAgent || starting) return
         val selected = activeProject
         val files = workspaceFiles
         viewModelScope.launch {
@@ -430,21 +450,6 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                 if (selected == activeProject) { previewIsWorkspace = true; preview = path to content }
             } catch (e: Exception) {
                 failure("Arquivo não disponível para visualização de texto.", "Workspace", e)
-            }
-        }
-    }
-
-    fun previewVerifiedFile(path: String) {
-        if (verifiedFiles.none { it.path == path }) return
-        viewModelScope.launch {
-            try {
-                val selected = activeProject
-                val content = withContext(Dispatchers.IO) {
-                    workspaceFiles.readWorkspaceFile(path).toString(Charsets.UTF_8)
-                }
-                if (selected == activeProject) { previewIsWorkspace = true; preview = path to content }
-            } catch (e: Exception) {
-                failure("Não foi possível abrir o arquivo.", "Workspace", e)
             }
         }
     }
@@ -709,7 +714,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
 
     fun connect() {
         val selected = provider ?: return
-        if (starting || bridge != null || importing || discovering || signingIn) return
+        if (starting || bridge != null || importing || discovering || signingIn || browseBusy) return
         if (!hasCredential) { status = "Autentique-se ou informe a chave do provedor."; return }
         if (!remoteAgent && model.isBlank()) { status = "Busque os modelos ou informe um ID válido."; return }
         if (remoteAgent && key.length < 32) { status = "Informe o token de pareamento do host (32+ caracteres)."; return }
@@ -761,7 +766,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                         val frames = active.pollBatch().map { JSONObject(it) }
                         frames to active.alive()
                     }
-                    handleBatch(batch)
+                    try { handleBatch(batch) } finally { persistChanges() }
                     if (!alive && batch.isEmpty()) break
                 }
                 if (!status.startsWith("Erro") && (connected || (starting && status in setOf("Inicializando KITT...", "Conectando ao Antigravity...")))) status = "Runtime encerrado."
@@ -837,7 +842,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
         var offset = 0
         while (offset < text.length) {
             val last = chatRows.lastOrNull()
-            val merge = last?.role == role && role != "status" && last.text.length < 32768
+            val merge = last != null && last.role == role && role != "status" && last.text.length < 32768
             val room = if (merge) 32768 - last!!.text.length else 32768
             var end = minOf(text.length, offset + room)
             if (end < text.length && Character.isHighSurrogate(text[end - 1]) && Character.isLowSurrogate(text[end])) end--
@@ -1005,7 +1010,6 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                             val path = receipt.optString("path")
                             val bytes = receipt.optLong("bytes", -1L)
                             if (path.isNotBlank() && bytes in 0L..WorkspaceFiles.MAX_BYTES.toLong()) {
-                                verifiedFiles = (verifiedFiles.filterNot { it.path == path } + VerifiedFile(path, bytes)).takeLast(512)
                                 if (WorkspaceFiles.validWorkspacePath(path)) recordVerifiedChange(path, receipt.optString("change"))
                                 add("status", "Arquivo gravado e verificado: $path ($bytes bytes)")
                             }

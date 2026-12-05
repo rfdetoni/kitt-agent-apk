@@ -12,6 +12,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -205,12 +207,19 @@ private fun AgentScreen(agent: AgentViewModel) {
             }, dismissButton = { TextButton(onClick = agent::closePreview) { Text("Fechar") } })
     }
     var followTail by remember { mutableStateOf(true) }
-    LaunchedEffect(list.isScrollInProgress) {
-        if (!list.isScrollInProgress) followTail = !list.canScrollForward
+    val dragged by list.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragged) {
+        if (dragged) followTail = false
+        else if (!list.canScrollForward) followTail = true
     }
-    LaunchedEffect(messages.lastOrNull()?.id, messages.lastOrNull()?.text?.length) {
-        if (messages.isNotEmpty() && followTail && !list.isScrollInProgress)
-            list.scrollToItem(messages.lastIndex, Int.MAX_VALUE / 4)
+    LaunchedEffect(messages.lastOrNull()?.id, messages.lastOrNull()?.text?.length, followTail) {
+        if (messages.isNotEmpty() && followTail && !dragged) {
+            list.scrollToItem(list.layoutInfo.totalItemsCount.minus(1).coerceAtLeast(0))
+            val layout = list.layoutInfo
+            layout.visibleItemsInfo.lastOrNull()?.let { item ->
+                list.scrollBy((item.offset + item.size - layout.viewportEndOffset).coerceAtLeast(0).toFloat())
+            }
+        }
     }
     Column(Modifier.fillMaxSize().background(Background).systemBarsPadding().imePadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -230,9 +239,9 @@ private fun AgentScreen(agent: AgentViewModel) {
                     modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
                     Text("▸ " + agent.activeProject.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                TextButton(onClick = { showWorkspace = true; agent.browseWorkspace() },
-                    enabled = !agent.busy && !agent.graphBusy && !agent.starting && !agent.importing,
-                    contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Arquivos", fontSize = 12.sp) }
+                TextButton(onClick = { showWorkspace = true },
+                    enabled = !agent.starting && !agent.importing,
+                    contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (agent.fileChanges.isEmpty()) "Arquivos" else "Arquivos (${agent.fileChanges.size})", fontSize = 12.sp) }
                 TextButton(onClick = { showUsage = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
                     Text("Uso", fontSize = 12.sp)
                 }
@@ -319,17 +328,23 @@ private fun AgentScreen(agent: AgentViewModel) {
                     else "Selecionar modelo", modifier = Modifier.weight(1f))
                 Text("▾")
             }
-            if (agent.discoveredModels.isEmpty()) {
-                Text("Busque os modelos disponíveis para selecionar.", color = Muted, fontSize = 12.sp)
+            if (agent.providerId != "chatgpt-account") {
+                OutlinedTextField(agent.model, { agent.model = it.take(512) }, label = { Text("ID do modelo (opcional: digite sem buscar)") }, singleLine = true, enabled = !agent.discovering, modifier = Modifier.fillMaxWidth())
+            } else if (agent.discoveredModels.isEmpty()) {
+                Text("Busque os modelos autorizados da conta.", color = Muted, fontSize = 12.sp)
             }
             }
             Text("Credenciais de acesso ficam somente nesta sessão. O endpoint receberá os prompts do agente.",
                 color = Muted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 6.dp))
-            Button(agent::connect, enabled = agent.provider != null && (agent.remoteAgent || agent.model in agent.discoveredModels) && !agent.importing &&
+            Button(agent::connect, enabled = agent.provider != null && (agent.remoteAgent || (agent.model.isNotBlank() && (agent.providerId != "chatgpt-account" || agent.model in agent.discoveredModels))) && !agent.importing &&
                 !agent.discovering && !agent.signingIn && agent.hasCredential, modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(6.dp)) { Text(if (agent.remoteAgent) "Conectar agente Antigravity" else "Conectar") }
             Spacer(Modifier.height(6.dp))
-            Text(if (agent.remoteAgent) "O agente opera no workspace do host segundo as regras do Antigravity. Solicitações de permissão são recusadas; permissões previamente autorizadas no host continuam válidas. Arquivos locais não são enviados." else "Workspace privado: leitura e gravação mediante aprovação explícita; sem shell ou acesso amplo ao aparelho.",
+            Text(if (agent.remoteAgent) "O agente opera no workspace do host; arquivos locais não são enviados." else when (agent.autonomy) {
+                "read_only" -> "Workspace privado · somente leitura."
+                "autonomous" -> "Workspace privado · gravações automáticas."
+                else -> "Workspace privado · gravações supervisionadas."
+            },
                 color = Muted, fontSize = 12.sp)
             if (!agent.remoteAgent) {
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Color(0xFF414952))
@@ -381,23 +396,6 @@ private fun AgentScreen(agent: AgentViewModel) {
                 }
             }
             if (!followTail) TextButton(onClick = { followTail = true }, modifier = Modifier.align(Alignment.End)) { Text("Ir para o final") }
-            if (!agent.remoteAgent && agent.verifiedFiles.isNotEmpty()) {
-                var showFiles by remember { mutableStateOf(false) }
-                TextButton(onClick = { showFiles = true }) {
-                    Text("Arquivos verificados (${agent.verifiedFiles.size})")
-                }
-                if (showFiles) AlertDialog(onDismissRequest = { showFiles = false },
-                    title = { Text("Arquivos gravados") },
-                    text = {
-                        LazyColumn(Modifier.heightIn(max = 320.dp)) {
-                            items(agent.verifiedFiles, key = { it.path }) { file ->
-                                TextButton(onClick = { showFiles = false; agent.previewVerifiedFile(file.path) }) {
-                                    Text(file.path + " · " + file.bytes + " bytes")
-                                }
-                            }
-                        }
-                    }, confirmButton = { TextButton(onClick = { showFiles = false }) { Text("Fechar") } })
-            }
             if (agent.busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 8.dp))
             if (!agent.remoteAgent) {
                 var modeMenu by remember { mutableStateOf(false) }
@@ -421,10 +419,12 @@ private fun AgentScreen(agent: AgentViewModel) {
                 }
             }
             val slashQuery = input.takeIf { it.startsWith("/") && !it.contains(' ') && !it.contains('\n') }
-            val matches = if (slashQuery != null) agent.slashOptions.filter {
-                it.command.contains(slashQuery.drop(1), ignoreCase = true) ||
-                    it.description.contains(slashQuery.drop(1), ignoreCase = true)
-            } else emptyList()
+            val matches = remember(slashQuery, agent.slashOptions) {
+                if (slashQuery != null) agent.slashOptions.filter {
+                    it.command.contains(slashQuery.drop(1), ignoreCase = true) ||
+                        it.description.contains(slashQuery.drop(1), ignoreCase = true)
+                } else emptyList()
+            }
             if (slashQuery != null && !agent.remoteAgent && !agent.busy) {
                 Surface(shape = RoundedCornerShape(12.dp), color = Surface, modifier = Modifier.fillMaxWidth()) {
                     LazyColumn(Modifier.heightIn(max = 180.dp).padding(4.dp)) {
@@ -673,6 +673,10 @@ private fun WorkspaceBrowser(agent: AgentViewModel, onDismiss: () -> Unit) {
     var changedOnly by remember { mutableStateOf(false) }
     val folders = agent.treeFolders
     val changes = agent.fileChanges
+    LaunchedEffect(agent.activeProject.id) { agent.refreshWorkspaceTree() }
+    LaunchedEffect(agent.busy, agent.treeDirty, agent.browseBusy) {
+        if (!agent.busy && agent.treeDirty && !agent.browseBusy) agent.refreshWorkspaceTree(expanded.toList())
+    }
     val rows = remember(folders, expanded.toList()) {
         buildList<Pair<WorkspaceEntry, Int>> {
             fun walk(path: String, depth: Int) {
@@ -698,8 +702,8 @@ private fun WorkspaceBrowser(agent: AgentViewModel, onDismiss: () -> Unit) {
                 Row {
                     TextButton(onClick = { changedOnly = false }, enabled = changedOnly) { Text("Árvore") }
                     TextButton(onClick = { changedOnly = true }, enabled = !changedOnly) { Text("Alterações (${changes.size})") }
-                    TextButton(enabled = !agent.browseBusy && !agent.busy, onClick = {
-                        expanded.clear(); agent.browseWorkspace()
+                    TextButton(enabled = !agent.browseBusy, onClick = {
+                        agent.refreshWorkspaceTree(expanded.toList())
                     }) { Text("Atualizar") }
                 }
                 Text("A criado · M alterado · V verificado", color = Muted, fontSize = 11.sp)
@@ -709,7 +713,7 @@ private fun WorkspaceBrowser(agent: AgentViewModel, onDismiss: () -> Unit) {
                     if (changedOnly) {
                         if (changes.isEmpty()) item { Text("Nenhuma alteração registrada.", color = Muted) }
                         items(changes.entries.sortedBy { it.key }, key = { it.key }) { (path, mark) ->
-                            TextButton(enabled = !agent.busy && !agent.browseBusy, onClick = {
+                            TextButton(enabled = !agent.browseBusy, onClick = {
                                 onDismiss(); agent.previewWorkspace(path)
                             }, modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 4.dp)) {
                                 Text(path, fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -722,7 +726,7 @@ private fun WorkspaceBrowser(agent: AgentViewModel, onDismiss: () -> Unit) {
                             val mark = if (entry.directory) {
                                 if (changes.keys.any { it.startsWith(entry.path + "/") }) "•" else ""
                             } else changes[entry.path].orEmpty()
-                            TextButton(enabled = !agent.browseBusy && !agent.busy,
+                            TextButton(enabled = !agent.browseBusy,
                                 onClick = {
                                     if (entry.directory) {
                                         if (entry.path in expanded) expanded.remove(entry.path)

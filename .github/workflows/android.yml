@@ -7,6 +7,12 @@ on:
     branches: [main]
     paths: ['app/**', 'host/**', 'tests/**', '*.gradle.kts', 'gradle.properties', '.github/workflows/android.yml']
   workflow_dispatch:
+    inputs:
+      abi:
+        description: APK architecture
+        type: choice
+        options: [arm64-v8a, x86_64]
+        default: arm64-v8a
 permissions:
   contents: read
 concurrency:
@@ -38,10 +44,12 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
       - name: Build debug APK
-        run: gradle --no-daemon :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+        run: gradle --no-daemon -PkittAbi="$KITT_ABI" :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+        env:
+          KITT_ABI: ${{ inputs.abi || 'arm64-v8a' }}
       - name: Upload installable debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: kitt-agent-debug
+          name: kitt-agent-debug-${{ inputs.abi || 'arm64-v8a' }}
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error

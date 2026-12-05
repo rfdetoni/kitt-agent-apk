@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.chaquo.python")
 }
+val kittAbi = providers.gradleProperty("kittAbi").orElse("arm64-v8a").get()
+require(kittAbi in setOf("arm64-v8a", "x86_64")) { "Unsupported KITT ABI" }
+
 android {
     namespace = "com.kitt.agent"
     compileSdk = 36
@@ -11,9 +14,9 @@ android {
         applicationId = "com.kitt.agent"
         minSdk = 29
         targetSdk = 36
-        versionCode = 15
-        versionName = "0.6.2"
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        versionCode = 16
+        versionName = "0.6.3"
+        ndk { abiFilters += kittAbi }
     }
     buildFeatures { compose = true }
     compileOptions {
