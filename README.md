@@ -7,7 +7,7 @@ Install JDK 17, Gradle 8.13, Python 3.14, Android SDK platform 36 and build tool
 
     gradle --no-daemon :app:assembleDebug :app:lintDebug
 
-The APK is app/build/outputs/apk/debug/app-debug.apk. GitHub Actions uploads a debug-signed artifact; no release signing key is required. The Agent is pinned at fefa0ca4198b5b186c303bbed110757a5e631a9a and brings its pinned Protocol dependency. No root, Termux, Node, Chromium, Assistant or Reverse Proxy is bundled.
+The APK is app/build/outputs/apk/debug/app-debug.apk. GitHub Actions uploads a debug-signed artifact; no release signing key is required. The Agent is pinned at e16a96024358d78900168097da6b375f02429ed7 and brings its pinned Protocol dependency. No root, Termux, Node, Chromium, Assistant or Reverse Proxy is bundled.
 
 ## Use
 Enter a user-authorized HTTPS OpenAI-compatible API base URL, model identifier, and optional API key. The key lives only in the current session; endpoint and model are saved in private preferences. Session history is managed by KITT and resumed through ACP. The first build targets private-workspace read-only use, rejects approvals and does not claim desktop sandbox equivalence. No cleartext endpoints, broad storage permission, automatic background execution or arbitrary shell access are offered.
@@ -106,3 +106,5 @@ The runtime bridge waits for the first event for at most 250 ms and drains up to
 Builds now package a single ABI, ARM64 by default. For an x86_64 emulator use `gradle -PkittAbi=x86_64 :app:assembleDebug`. This avoids shipping two native Python runtimes in one APK. The debug workflow accepts the ABI as a manual input and includes it in the artifact name. Version code 16/version 0.6.3; no build has yet run. The project tree is the single file browser, with recent verified changes visible during turns; folder metadata refreshes after a turn or on demand. Manual model IDs allow direct connection without an extra list-models request (except account-plan mode, which still requires discovery). Ambiguous SAF document names are skipped on import and auto-renamed folders fail closed during publication.
 
 Transport regression tests cover the new batched protocol, FIFO order, frame count limits and idle waits. Source-level checks are not a substitute for the Android build and device profiling.
+
+Plugin startup now consumes the Android selection directly as immutable runtime configuration. It no longer discovers the catalog twice or rewrites each plugin's persistent enable flag when connecting; only explicitly selected built-in read-only plugins may load.
