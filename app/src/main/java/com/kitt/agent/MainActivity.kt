@@ -160,9 +160,16 @@ private fun AgentScreen(agent: AgentViewModel) {
                 Column {
                     Text(approval.path, fontWeight = FontWeight.Medium)
                     Text("O agente gravará exatamente este conteúdo no workspace privado. Um arquivo existente poderá ser substituído.", color = Muted, fontSize = 12.sp)
-                    SelectionContainer {
+                    var showDiff by remember(approval.id) { mutableStateOf(true) }
+                    Text(approval.comparison, color = Muted, fontSize = 11.sp)
+                    if (approval.diff != null) Row {
+                        TextButton(onClick = { showDiff = true }, enabled = !showDiff) { Text("Alterações") }
+                        TextButton(onClick = { showDiff = false }, enabled = showDiff) { Text("Conteúdo integral") }
+                    }
+                    if (showDiff && approval.diff != null) DiffPreview(approval.diff)
+                    else SelectionContainer {
                         Text(approval.content, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
-                            modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()))
+                            modifier = Modifier.heightIn(max = 350.dp).verticalScroll(rememberScrollState()))
                     }
                 }
             },
@@ -177,10 +184,7 @@ private fun AgentScreen(agent: AgentViewModel) {
     agent.preview?.let { (name, contents) ->
         AlertDialog(onDismissRequest = agent::closePreview, title = { Text(name) },
             text = {
-                SelectionContainer {
-                    Text(contents, fontFamily = FontFamily.Monospace, fontSize = 12.sp,
-                        modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()))
-                }
+                FileContentPreview(name, contents)
             }, confirmButton = {
                 if (agent.previewIsWorkspace) {
                     Column {
@@ -351,13 +355,17 @@ private fun AgentScreen(agent: AgentViewModel) {
                     Text("Como posso ajudar?", fontSize = 16.sp, color = Foreground)
                     Text("O agente está conectado. Envie uma tarefa.", color = Muted)
                 }
-                itemsIndexed(messages) { _, message ->
+                itemsIndexed(messages) { index, message ->
                     if (message.role == "status") {
                         Text(message.text, color = Muted, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp))
-                    } else Column(Modifier.fillMaxWidth().background(if (message.role == "Você") Surface else Background, RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    } else Column(Modifier.fillMaxWidth().background(if (message.role == "Você") Surface else Background, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 5.dp)) {
                         Text(message.role, color = Accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         Spacer(Modifier.height(5.dp))
-                        SelectionContainer { Text(message.text, color = Foreground, fontSize = 14.sp) }
+                        SelectionContainer {
+                            if (message.role in setOf("KITT", "Antigravity") && message.text.length <= 65536 && (!agent.busy || index < messages.lastIndex))
+                                MarkdownText(message.text)
+                            else Text(message.text, color = Foreground, fontSize = 14.sp)
+                        }
                     }
                 }
             }
@@ -434,12 +442,12 @@ private fun AgentScreen(agent: AgentViewModel) {
                         "code" -> "O que deseja criar ou editar?"
                         "ask" -> "Faça uma pergunta"
                         else -> "Mensagem ou /"
-                    }) }, maxLines = 4, shape = RoundedCornerShape(16.dp))
+                    }) }, maxLines = 4, shape = RoundedCornerShape(10.dp))
                 Spacer(Modifier.width(8.dp))
                 if (agent.busy) OutlinedButton(agent::cancel) { Text("Parar") }
                 else Button(onClick = { agent.send(input); input = "" },
                     enabled = input.isNotBlank() && slashQuery == null && !agent.importing && !agent.graphBusy && input.toByteArray().size <= 65536,
-                    shape = RoundedCornerShape(14.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text("Enviar") }
+                    shape = RoundedCornerShape(8.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) { Text("Enviar") }
             }
         }
     }
@@ -483,14 +491,14 @@ private fun ModelPicker(models: List<String>, names: Map<String, String>, select
 private fun KnowledgeGraphDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
     val actions = linkedMapOf(
         "stats" to "Visão geral", "query" to "Buscar", "neighbors" to "Vizinhos",
-        "affected" to "Impacto", "path" to "Caminho", "hubs" to "Centrais", "communities" to "Grupos"
+        "affected" to "Impacto", "path" to "Caminho", "hubs" to "Centrais", "communities" to "Grupos", "symbol" to "Símbolo exato"
     )
     var action by remember { mutableStateOf("stats") }
     var query by remember { mutableStateOf("") }
     var target by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var hops by remember { mutableStateOf(2) }
-    val needsQuery = action in setOf("query", "neighbors", "affected", "path")
+    val needsQuery = action in setOf("query", "neighbors", "affected", "path", "symbol")
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Grafo do projeto") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -520,6 +528,7 @@ private fun KnowledgeGraphDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
                 if (agent.graphBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (agent.graphError.isNotBlank()) Text(agent.graphError, color = MaterialTheme.colorScheme.error)
                 agent.graphResult?.let { result ->
+                    val definitions = result.optJSONArray("definitions")
                     val nodes = result.optJSONArray("nodes")
                     val edges = result.optJSONArray("edges")
                     val communities = result.optJSONArray("communities")
@@ -532,6 +541,20 @@ private fun KnowledgeGraphDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
                         if (result.has("status")) Text(result.optString("status"), color = Muted)
                         if (result.has("source_candidates")) Text("Origens: " + result.optJSONArray("source_candidates"))
                         if (result.has("target_candidates")) Text("Destinos: " + result.optJSONArray("target_candidates"))
+                        if (definitions != null) for (i in 0 until definitions.length()) {
+                            val definition = definitions.optJSONObject(i) ?: continue
+                            Text(definition.optString("qualified_name"), fontWeight = FontWeight.Medium, fontSize = 13.sp)
+                            Text(definition.optString("path") + ":" + definition.optInt("start_line"), color = Muted, fontSize = 11.sp)
+                        }
+                        for (field in listOf("incoming_references", "references_in_symbol_range")) {
+                            val references = result.optJSONArray(field) ?: continue
+                            Text(if (field == "incoming_references") "Referências de entrada" else "Referências no símbolo", fontSize = 12.sp)
+                            for (i in 0 until references.length()) {
+                                val reference = references.optJSONObject(i) ?: continue
+                                Text(reference.optString("path") + ":" + reference.optInt("line") + " · " +
+                                    reference.optString("target_name"), color = Muted, fontSize = 11.sp)
+                            }
+                        }
                         if (nodes != null) for (i in 0 until nodes.length()) {
                             val node = nodes.optJSONObject(i) ?: continue
                             Text(node.optString("path"), fontSize = 13.sp, fontWeight = FontWeight.Medium)

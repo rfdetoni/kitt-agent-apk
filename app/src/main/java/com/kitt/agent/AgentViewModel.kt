@@ -21,7 +21,7 @@ import org.json.JSONObject
 import java.io.File
 
 data class ChatMessage(val role: String, val text: String)
-data class FileApproval(val id: String, val path: String, val content: String)
+data class FileApproval(val id: String, val path: String, val content: String, val diff: PreviewDiff? = null, val comparison: String = "Comparando com a cópia local…")
 data class VerifiedFile(val path: String, val bytes: Long)
 data class SlashOption(val command: String, val description: String, val insertion: String)
 data class ProviderOption(val id: String, val name: String, val endpoint: String, val editable: Boolean, val requiresKey: Boolean)
@@ -881,8 +881,23 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
                     WorkspaceFiles.validWorkspacePath(path) && content is String &&
                     content.toByteArray(Charsets.UTF_8).size <= WorkspaceFiles.MAX_BYTES &&
                     '\u0000' !in content) {
-                    pendingFileApproval = FileApproval(id, path, content)
+                    val approval = FileApproval(id, path, content)
+                    pendingFileApproval = approval
                     status = "Aguardando aprovação de escrita"
+                    val files = workspaceFiles
+                    viewModelScope.launch {
+                        val comparison = withContext(Dispatchers.IO) {
+                            runCatching {
+                                val original = files.readWorkspaceFile(path).toString(Charsets.UTF_8)
+                                LineDiff.compare(original, content)
+                            }
+                        }
+                        if (pendingFileApproval?.id == id) {
+                            pendingFileApproval = approval.copy(diff = comparison.getOrNull(),
+                                comparison = if (comparison.isSuccess) "Comparação com a cópia local observada"
+                                else "Original indisponível ou arquivo novo; confira o conteúdo integral.")
+                        }
+                    }
                 } else if (id != null && id != JSONObject.NULL) {
                     add("status", "Operação recusada pelo perfil de segurança.")
                     permissionReply(id, false)
