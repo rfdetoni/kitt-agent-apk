@@ -105,7 +105,7 @@ class AgentViewModel(app: Application) : AndroidViewModel(app) {
     var pluginInventory by mutableStateOf<List<MobilePlugin>>(emptyList())
         private set
 
-    fun setAutonomy(value: String) {
+    fun updateAutonomy(value: String) {
         if (!canChangeProject || value !in setOf("read_only", "supervised", "autonomous")) return
         prefs.edit().putString("mobile.autonomy", value).apply()
         autonomy = value

@@ -39,7 +39,7 @@ internal fun AgentSettingsDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
     if (confirmAutonomy) AlertDialog(onDismissRequest = { confirmAutonomy = false },
         title = { Text("Permissão total no projeto?") },
         text = { Text("O agente poderá criar e substituir arquivos do workspace privado sem confirmação individual. A publicação na pasta original continua supervisionada. O acesso ao restante do Android permanece bloqueado.") },
-        confirmButton = { TextButton(onClick = { agent.setAutonomy("autonomous"); confirmAutonomy = false }, enabled = editable) { Text("Ativar permissão total") } },
+        confirmButton = { TextButton(onClick = { agent.updateAutonomy("autonomous"); confirmAutonomy = false }, enabled = editable) { Text("Ativar permissão total") } },
         dismissButton = { TextButton(onClick = { confirmAutonomy = false }) { Text("Cancelar") } })
     AlertDialog(onDismissRequest = onDismiss, title = { Text("Configurações do agente", fontSize = 17.sp) },
         text = {
@@ -54,7 +54,7 @@ internal fun AgentSettingsDialog(agent: AgentViewModel, onDismiss: () -> Unit) {
                 if (tab == 0) {
                     for ((mode, title) in listOf("read_only" to "Somente leitura", "supervised" to "Supervisionado", "autonomous" to "Permissão total")) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = agent.autonomy == mode, onClick = { if (mode == "autonomous" && agent.autonomy != mode) confirmAutonomy = true else agent.setAutonomy(mode) }, enabled = editable)
+                            RadioButton(selected = agent.autonomy == mode, onClick = { if (mode == "autonomous" && agent.autonomy != mode) confirmAutonomy = true else agent.updateAutonomy(mode) }, enabled = editable)
                             Column {
                                 Text(title, fontSize = 14.sp)
                                 Text(when (mode) {
