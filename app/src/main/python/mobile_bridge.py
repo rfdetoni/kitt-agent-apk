@@ -98,12 +98,12 @@ class Bridge:
         workspace.mkdir(mode=0o700, exist_ok=True)
         os.chdir(workspace)
 
-        from kitt.acp.server import ACPServer
+        from kitt.interface.headless.server import ACPServer
         from kitt.core.autonomy_store import AutonomyStore
-        from kitt.core.runtime import KittRuntime
+        from kitt.composition.runtime import KittRuntime
         from kitt.core.runtime_config import RuntimeConfig
-        from kitt.llm.auth import ProviderAuthService
-        from kitt.llm.endpoint_security import ProviderEndpointTrustStore
+        from kitt.adapters.providers.auth import ProviderAuthService
+        from kitt.adapters.providers.endpoint_security import ProviderEndpointTrustStore
 
         provider = "mobile"
         auth = ProviderAuthService()
@@ -129,7 +129,9 @@ class Bridge:
             scheduler_enabled=False, wake_scheduler_enabled=False,
             executable_skills_enabled=False, retained_agents_enabled=False,
             peer_agent_messages_enabled=False, provider_failover_enabled=False,
-            dream_enabled=False, max_children=0, max_subagents_per_turn=0,
+            # Executor construction requires at least one slot. Retained
+            # agents remain disabled and subagent budget remains zero.
+            dream_enabled=False, max_children=1, max_subagents_per_turn=0,
             max_index_files=1000, max_index_bytes=16 * 1024 * 1024,
         )
         runtime = None

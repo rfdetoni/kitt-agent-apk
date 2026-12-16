@@ -11,8 +11,8 @@ android {
         applicationId = "com.kitt.agent"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildFeatures { compose = true }
@@ -26,7 +26,7 @@ chaquopy {
     defaultConfig {
         version = "3.14"
         pip {
-            install("kitt-agent-cli @ git+https://github.com/rfdetoni/kitt-agent-cli.git@8dd1827763cf3a9f8aff373b6e9fd8d77ee146b4")
+            install("kitt-agent-cli @ git+https://github.com/rfdetoni/kitt-agent-cli.git@7645ea01b31233bc03d2a1c08475ef6c032bc194")
         }
         extractPackages("kitt")
     }
